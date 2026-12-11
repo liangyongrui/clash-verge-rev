@@ -184,9 +184,47 @@ export const commands = {
     }),
   checkMediaUnlockItem: (name: string) =>
     __TAURI_INVOKE<UnlockItem_Serialize>('check_media_unlock_item', { name }),
+  getAppProxyStatus: () =>
+    __TAURI_INVOKE<AppProxyStatus_Serialize>('get_app_proxy_status'),
+  listInstalledApps: () =>
+    __TAURI_INVOKE<InstalledAppInfo_Serialize[]>('list_installed_apps'),
+  syncAppProxy: () =>
+    __TAURI_INVOKE<AppProxyStatus_Serialize>('sync_app_proxy'),
 }
 
 /* Types */
+export type AppProxyStatus =
+  | AppProxyStatus_Serialize
+  | AppProxyStatus_Deserialize
+
+export type AppProxyStatus_Deserialize = {
+  supported: boolean
+  tunless_installed: boolean
+  tunless_path: string
+  enabled: boolean
+  running: boolean
+  status: string
+  capture?: string | null
+  upstream?: string | null
+  apps: string[]
+  target_group?: string | null
+  error?: string | null
+}
+
+export type AppProxyStatus_Serialize = {
+  supported: boolean
+  tunless_installed: boolean
+  tunless_path: string
+  enabled: boolean
+  running: boolean
+  status: string
+  capture: string | null
+  upstream: string | null
+  apps: string[]
+  target_group: string | null
+  error: string | null
+}
+
 export type AutoProxy = {
   enable: boolean
   url: string
@@ -405,6 +443,11 @@ export type IVerge_Deserialize = {
   sysproxy_tray_icon?: boolean | null
   tun_tray_icon?: boolean | null
   enable_tun_mode?: boolean | null
+  enable_app_proxy_mode?: boolean | null
+  app_proxy_apps?: string[] | null
+  app_proxy_group?: string | null
+  app_proxy_direct_cn?: boolean | null
+  app_proxy_bypass_domains?: string[] | null
   enable_auto_launch?: boolean | null
   enable_silent_start?: boolean | null
   enable_system_proxy?: boolean | null
@@ -496,6 +539,11 @@ export type IVerge_Serialize = {
   sysproxy_tray_icon: boolean | null
   tun_tray_icon: boolean | null
   enable_tun_mode: boolean | null
+  enable_app_proxy_mode?: boolean
+  app_proxy_apps?: string[]
+  app_proxy_group?: string
+  app_proxy_direct_cn?: boolean
+  app_proxy_bypass_domains?: string[]
   enable_auto_launch: boolean | null
   enable_silent_start: boolean | null
   enable_system_proxy: boolean | null
@@ -566,6 +614,22 @@ export type IconInfo = {
 }
 
 export type InstallUpdateOutcome = 'installed' | 'cancelled' | 'update_changed'
+
+export type InstalledAppInfo =
+  | InstalledAppInfo_Serialize
+  | InstalledAppInfo_Deserialize
+
+export type InstalledAppInfo_Deserialize = {
+  name: string
+  path: string
+  bundle_id?: string | null
+}
+
+export type InstalledAppInfo_Serialize = {
+  name: string
+  path: string
+  bundle_id: string | null
+}
 
 export type InterfaceAddress =
   | ({ V4: IpAddress } & { V6?: never })

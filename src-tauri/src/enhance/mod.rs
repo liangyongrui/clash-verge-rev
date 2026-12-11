@@ -37,6 +37,10 @@ type ResultLog = Vec<(String, String)>;
 struct ConfigValues {
     clash_config: Mapping,
     enable_tun: bool,
+    enable_app_proxy: bool,
+    app_proxy_group: Option<String>,
+    app_proxy_direct_cn: bool,
+    app_proxy_bypass_domains: Vec<std::string::String>,
     enable_builtin: bool,
     socks_enabled: bool,
     http_enabled: bool,
@@ -124,6 +128,11 @@ async fn get_config_values(profile_uid: &str) -> ConfigValues {
     let verge_arc = verge.latest_arc();
     let IVerge {
         ref enable_tun_mode,
+        ref enable_app_proxy_mode,
+        ref app_proxy_apps,
+        ref app_proxy_group,
+        ref app_proxy_direct_cn,
+        ref app_proxy_bypass_domains,
         ref enable_builtin_enhanced,
         ref verge_socks_enabled,
         ref verge_http_enabled,
@@ -134,8 +143,23 @@ async fn get_config_values(profile_uid: &str) -> ConfigValues {
     let dns_settings = verge_arc.dns_settings_for(profile_uid);
     let dns_override_confirmation = dns_settings.confirmation;
 
+    let has_app_proxy_apps = app_proxy_apps
+        .as_deref()
+        .is_some_and(|list| !crate::core::app_proxy::normalize_app_entries(list).is_empty());
+    let enable_app_proxy = enable_app_proxy_mode.unwrap_or(false) && has_app_proxy_apps;
+    let app_proxy_group = app_proxy_group
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(Into::into);
+    let app_proxy_direct_cn = app_proxy_direct_cn.unwrap_or(true);
+    let app_proxy_bypass_domains = app_proxy_bypass_domains
+        .as_deref()
+        .map(crate::core::app_proxy::normalize_bypass_entries)
+        .unwrap_or_default();
+
     let (enable_tun, enable_builtin, socks_enabled, http_enabled, enable_dns_settings) = (
-        enable_tun_mode.unwrap_or(false),
+        !enable_app_proxy && enable_tun_mode.unwrap_or(false),
         enable_builtin_enhanced.unwrap_or(true),
         verge_socks_enabled.unwrap_or(false),
         verge_http_enabled.unwrap_or(false),
@@ -154,6 +178,10 @@ async fn get_config_values(profile_uid: &str) -> ConfigValues {
     ConfigValues {
         clash_config,
         enable_tun,
+        enable_app_proxy,
+        app_proxy_group,
+        app_proxy_direct_cn,
+        app_proxy_bypass_domains,
         enable_builtin,
         socks_enabled,
         http_enabled,
@@ -843,6 +871,309 @@ async fn apply_dns_settings(config: Mapping, enable_dns_settings: bool) -> (Mapp
     (config, Mapping::new())
 }
 
+const APP_PROXY_DNS_OUTBOUND: &str = "__tunless_dns__";
+
+fn resolve_app_proxy_target(config: &Mapping, requested: Option<&str>) -> std::string::String {
+    let mut group_names: Vec<(std::string::String, std::string::String)> = Vec::new();
+    if let Some(Value::Sequence(groups)) = config.get("proxy-groups") {
+        for item in groups {
+            if let Some(map) = item.as_mapping()
+                && let Some(name) = map.get("name").and_then(Value::as_str)
+            {
+                let kind = map
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                group_names.push((name.to_owned(), kind));
+            }
+        }
+    }
+
+    let mut proxy_names: Vec<std::string::String> = Vec::new();
+    if let Some(Value::Sequence(proxies)) = config.get("proxies") {
+        for item in proxies {
+            if let Some(map) = item.as_mapping()
+                && let Some(name) = map.get("name").and_then(Value::as_str)
+                && map.get("type").and_then(Value::as_str) != Some("dns")
+            {
+                proxy_names.push(name.to_owned());
+            }
+        }
+    }
+
+    if let Some(req) = requested {
+        if group_names.iter().any(|(name, _)| name == req) || proxy_names.iter().any(|name| name == req) {
+            return req.to_owned();
+        }
+    }
+
+    if let Some((name, _)) = group_names.iter().find(|(_, kind)| kind == "select") {
+        return name.clone();
+    }
+    if let Some((name, _)) = group_names.first() {
+        return name.clone();
+    }
+    if let Some(name) = proxy_names.first() {
+        return name.clone();
+    }
+    "DIRECT".to_owned()
+}
+
+fn is_direct_dns_server(entry: &str) -> bool {
+    let trimmed = entry.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let Some((_, fragment)) = trimmed.split_once('#') else {
+        return true;
+    };
+    fragment
+        .split('&')
+        .map(str::trim)
+        .filter(|part| !part.is_empty() && !part.contains('='))
+        .all(|proxy_ref| proxy_ref.eq_ignore_ascii_case("DIRECT"))
+}
+
+fn filter_direct_dns_servers(value: Option<&Value>) -> Vec<Value> {
+    match value {
+        Some(Value::Sequence(seq)) => seq
+            .iter()
+            .filter_map(|item| item.as_str().filter(|s| is_direct_dns_server(s)).map(Value::from))
+            .collect(),
+        Some(Value::String(s)) if is_direct_dns_server(s) => vec![Value::from(s.as_str())],
+        _ => Vec::new(),
+    }
+}
+
+fn filter_direct_policy_value(value: &Value) -> Option<Value> {
+    match value {
+        Value::String(s) => is_direct_dns_server(s).then(|| Value::from(s.as_str())),
+        Value::Sequence(seq) => {
+            let filtered: Vec<Value> = seq
+                .iter()
+                .filter_map(|item| item.as_str().filter(|s| is_direct_dns_server(s)).map(Value::from))
+                .collect();
+            (!filtered.is_empty()).then_some(Value::Sequence(filtered))
+        }
+        _ => None,
+    }
+}
+
+fn default_direct_nameservers() -> Vec<Value> {
+    vec![Value::from("223.5.5.5"), Value::from("119.29.29.29")]
+}
+
+/// Configure Mihomo for TUN-less per-app proxy mode (backed by Tunless):
+/// - Disable TUN and switch DNS to `redir-host` so no fake-IPs are ever minted.
+/// - Preserve the profile's direct DNS servers and `nameserver-policy` into `proxy-server-nameserver`
+///   and `proxy-server-nameserver-policy` so custom airport entry-node DNS continues to work.
+/// - Relay captured port-53 queries through a built-in `type: dns` outbound using DoH over the selected proxy group,
+///   while resolving bypassed domains via `system` DNS and (when `direct_cn` is on) `geosite:cn` via direct DNS.
+/// - Route bypassed domains/CIDRs and (optionally) CN domains/IPs directly, and send all other traffic to the target group.
+fn apply_app_proxy_config(
+    mut config: Mapping,
+    requested_group: Option<&str>,
+    direct_cn: bool,
+    bypass_entries: &[std::string::String],
+) -> Mapping {
+    use crate::core::app_proxy::{BypassEntry, classify_bypass_entry};
+
+    let target = resolve_app_proxy_target(&config, requested_group);
+
+    let mut tun = take_mapping(&mut config, "tun");
+    tun.insert(Value::from("enable"), Value::from(false));
+    config.insert(Value::from("tun"), Value::Mapping(tun));
+
+    // Rule mode is required so `DST-PORT,53,__tunless_dns__` and direct-bypass rules work.
+    config.insert(Value::from("mode"), Value::from("rule"));
+
+    let mut proxies = config
+        .remove("proxies")
+        .and_then(|v| match v {
+            Value::Sequence(seq) => Some(seq),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let has_dns_outbound = proxies.iter().any(|item| {
+        item.as_mapping()
+            .and_then(|m| m.get("name"))
+            .and_then(Value::as_str)
+            == Some(APP_PROXY_DNS_OUTBOUND)
+    });
+    if !has_dns_outbound {
+        let mut dns_proxy = Mapping::new();
+        dns_proxy.insert(Value::from("name"), Value::from(APP_PROXY_DNS_OUTBOUND));
+        dns_proxy.insert(Value::from("type"), Value::from("dns"));
+        proxies.push(Value::Mapping(dns_proxy));
+    }
+    config.insert(Value::from("proxies"), Value::Sequence(proxies));
+
+    let mut dns = take_mapping(&mut config, "dns");
+    let existing_direct_nameservers = filter_direct_dns_servers(dns.get("nameserver"));
+    let existing_nameserver_policy = dns.remove("nameserver-policy");
+    let direct_ns = if existing_direct_nameservers.is_empty() {
+        default_direct_nameservers()
+    } else {
+        existing_direct_nameservers
+    };
+
+    dns.insert(Value::from("enable"), Value::from(true));
+    dns.insert(Value::from("enhanced-mode"), Value::from("redir-host"));
+    dns.remove("fake-ip-range");
+    dns.remove("fake-ip-range6");
+    dns.remove("fallback");
+    dns.remove("fallback-filter");
+
+    let has_default_nameserver = dns
+        .get("default-nameserver")
+        .and_then(Value::as_sequence)
+        .is_some_and(|seq| !seq.is_empty());
+    if !has_default_nameserver {
+        dns.insert(
+            Value::from("default-nameserver"),
+            Value::Sequence(default_direct_nameservers()),
+        );
+    }
+
+    if !dns.contains_key(Value::from("proxy-server-nameserver")) {
+        dns.insert(
+            Value::from("proxy-server-nameserver"),
+            Value::Sequence(direct_ns.clone()),
+        );
+    }
+
+    if !dns.contains_key(Value::from("proxy-server-nameserver-policy"))
+        && let Some(Value::Mapping(policy)) = existing_nameserver_policy
+    {
+        let mut proxy_policy = Mapping::new();
+        for (domain, upstream) in policy {
+            if let Some(direct_upstream) = filter_direct_policy_value(&upstream) {
+                proxy_policy.insert(domain, direct_upstream);
+            }
+        }
+        if !proxy_policy.is_empty() {
+            dns.insert(
+                Value::from("proxy-server-nameserver-policy"),
+                Value::Mapping(proxy_policy),
+            );
+        }
+    }
+
+    let classified_bypass: Vec<BypassEntry> = bypass_entries
+        .iter()
+        .filter_map(|raw| classify_bypass_entry(raw))
+        .collect();
+
+    let mut app_nameserver_policy = Mapping::new();
+    for entry in &classified_bypass {
+        if let BypassEntry::Domain(domain) = entry {
+            app_nameserver_policy.insert(Value::from(format!("+.{domain}")), Value::from("system"));
+        }
+    }
+    if direct_cn {
+        app_nameserver_policy.insert(Value::from("geosite:cn"), Value::Sequence(direct_ns));
+    }
+    if !app_nameserver_policy.is_empty() {
+        dns.insert(
+            Value::from("nameserver-policy"),
+            Value::Mapping(app_nameserver_policy),
+        );
+    }
+
+    let doh_servers = if target == "DIRECT" {
+        vec![
+            Value::from("https://1.1.1.1/dns-query"),
+            Value::from("https://8.8.8.8/dns-query"),
+        ]
+    } else {
+        vec![
+            Value::from(format!("https://1.1.1.1/dns-query#{target}")),
+            Value::from(format!("https://8.8.8.8/dns-query#{target}")),
+        ]
+    };
+    dns.insert(Value::from("nameserver"), Value::Sequence(doh_servers));
+    config.insert(Value::from("dns"), Value::Mapping(dns));
+
+    let mut rules = vec![
+        Value::from(format!("DST-PORT,53,{APP_PROXY_DNS_OUTBOUND}")),
+        Value::from("IP-CIDR,127.0.0.0/8,DIRECT,no-resolve"),
+        Value::from("IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"),
+        Value::from("IP-CIDR,172.16.0.0/12,DIRECT,no-resolve"),
+        Value::from("IP-CIDR,192.168.0.0/16,DIRECT,no-resolve"),
+        Value::from("IP-CIDR,100.64.0.0/10,DIRECT,no-resolve"),
+        Value::from("IP-CIDR6,::1/128,DIRECT,no-resolve"),
+        Value::from("IP-CIDR6,fc00::/7,DIRECT,no-resolve"),
+        Value::from("IP-CIDR6,fe80::/10,DIRECT,no-resolve"),
+    ];
+
+    for entry in &classified_bypass {
+        match entry {
+            BypassEntry::Domain(domain) => {
+                rules.push(Value::from(format!("DOMAIN-SUFFIX,{domain},DIRECT")));
+            }
+            BypassEntry::Ipv4Cidr(cidr) => {
+                rules.push(Value::from(format!("IP-CIDR,{cidr},DIRECT,no-resolve")));
+            }
+            BypassEntry::Ipv6Cidr(cidr) => {
+                rules.push(Value::from(format!("IP-CIDR6,{cidr},DIRECT,no-resolve")));
+            }
+        }
+    }
+
+    if direct_cn {
+        rules.push(Value::from("GEOSITE,cn,DIRECT"));
+        rules.push(Value::from("GEOIP,CN,DIRECT,no-resolve"));
+    }
+
+    rules.push(Value::from(format!("MATCH,{target}")));
+    config.insert(Value::from("rules"), Value::Sequence(rules));
+
+    // Sniff TLS/HTTP domain names on pure-IP flows and override the destination
+    // so proxied traffic dials the real hostname on the remote proxy node (avoiding
+    // China/local DNS geo-bias and DNS poisoning when Tunless declines bound UDP DNS),
+    // while keeping private/CGNAT destinations untouched and leaving QUIC un-sniffed.
+    let mut sniff_map = Mapping::new();
+    let mut tls_cfg = Mapping::new();
+    tls_cfg.insert(
+        Value::from("ports"),
+        Value::Sequence(vec![Value::from(443), Value::from(8443)]),
+    );
+    let mut http_cfg = Mapping::new();
+    http_cfg.insert(
+        Value::from("ports"),
+        Value::Sequence(vec![Value::from(80), Value::from("8080-8880")]),
+    );
+    sniff_map.insert(Value::from("TLS"), Value::Mapping(tls_cfg));
+    sniff_map.insert(Value::from("HTTP"), Value::Mapping(http_cfg));
+
+    let mut sniffer = Mapping::new();
+    sniffer.insert(Value::from("enable"), Value::from(true));
+    sniffer.insert(Value::from("parse-pure-ip"), Value::from(true));
+    sniffer.insert(Value::from("override-destination"), Value::from(true));
+    sniffer.insert(Value::from("sniff"), Value::Mapping(sniff_map));
+    sniffer.insert(
+        Value::from("skip-domain"),
+        Value::Sequence(vec![Value::from("Mijia Cloud"), Value::from("+.push.apple.com")]),
+    );
+    sniffer.insert(
+        Value::from("skip-dst-address"),
+        Value::Sequence(vec![
+            Value::from("127.0.0.0/8"),
+            Value::from("10.0.0.0/8"),
+            Value::from("172.16.0.0/12"),
+            Value::from("192.168.0.0/16"),
+            Value::from("100.64.0.0/10"),
+            Value::from("::1/128"),
+            Value::from("fc00::/7"),
+            Value::from("fe80::/10"),
+        ]),
+    );
+    config.insert(Value::from("sniffer"), Value::Mapping(sniffer));
+
+    config
+}
+
 /// Returns the enhanced profile, its original keys, script logs, and DNS override decision.
 pub async fn enhance(
     profiles: &IProfiles,
@@ -852,6 +1183,10 @@ pub async fn enhance(
     let ConfigValues {
         clash_config,
         enable_tun,
+        enable_app_proxy,
+        app_proxy_group,
+        app_proxy_direct_cn,
+        app_proxy_bypass_domains,
         enable_builtin,
         socks_enabled,
         http_enabled,
@@ -932,6 +1267,16 @@ pub async fn enhance(
     let config = authoritative.enforce(config);
     let config = ensure_tun_default_mtu(config);
     let config = ensure_lan_bind_address(config);
+    let config = if enable_app_proxy {
+        apply_app_proxy_config(
+            config,
+            app_proxy_group.as_deref(),
+            app_proxy_direct_cn,
+            &app_proxy_bypass_domains,
+        )
+    } else {
+        config
+    };
 
     let config = cleanup_proxy_groups(config);
     let config = use_sort(config);
@@ -1399,8 +1744,8 @@ mod authoritative_field_tests {
 #[cfg(test)]
 mod tests {
     use super::{
-        AuthoritativeFields, ChainItem, ChainType, Mapping, cleanup_proxy_groups, ensure_lan_bind_address,
-        process_override_items, use_keys,
+        AuthoritativeFields, ChainItem, ChainType, Mapping, Value, apply_app_proxy_config, cleanup_proxy_groups,
+        ensure_lan_bind_address, process_override_items, use_keys,
     };
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -1896,5 +2241,257 @@ proxy-groups:
             .expect("proxies should be a sequence");
         assert_eq!(proxies.len(), 1);
         assert_eq!(proxies[0].as_str(), Some("DIRECT"));
+    }
+
+    #[test]
+    fn app_proxy_preserves_direct_nameserver_and_policy_for_proxy_nodes() {
+        let config_str = r#"
+mode: global
+tun:
+  enable: true
+dns:
+  enable: true
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  default-nameserver:
+    - 119.29.29.29
+    - 223.5.5.5
+  nameserver:
+    - 119.29.29.29
+    - tls://223.5.5.5
+    - https://1.1.1.1/dns-query#ProxyGroup
+    - https://doh.pub/dns-query#DIRECT
+    - https://dns.alidns.com/dns-query#h3=true
+  fallback:
+    - https://1.1.1.1/dns-query
+  nameserver-policy:
+    "+.v51124-3a.qpon": "tcp://custom-dns.example.fyi:8080"
+    "+.mixed.example":
+      - "223.5.5.5"
+      - "https://8.8.8.8/dns-query#ProxyGroup"
+    "+.proxy-only.example": "https://8.8.8.8/dns-query#ProxyGroup"
+proxies:
+  - name: "us-node"
+    type: ss
+proxy-groups:
+  - name: "ProxyGroup"
+    type: select
+    proxies:
+      - "us-node"
+"#;
+
+        let config: serde_yaml_ng::Mapping =
+            serde_yaml_ng::from_str(config_str).expect("Failed to parse test yaml");
+        let out = apply_app_proxy_config(config, Some("ProxyGroup"), false, &[]);
+
+        assert_eq!(out.get("mode").and_then(Value::as_str), Some("rule"));
+        let dns = out.get("dns").and_then(Value::as_mapping).expect("dns mapping");
+        assert_eq!(dns.get("enhanced-mode").and_then(Value::as_str), Some("redir-host"));
+        assert!(!dns.contains_key("fake-ip-range"));
+        assert!(!dns.contains_key("fallback"));
+        assert!(!dns.contains_key("nameserver-policy"));
+
+        let proxy_ns: Vec<&str> = dns
+            .get("proxy-server-nameserver")
+            .and_then(Value::as_sequence)
+            .expect("proxy-server-nameserver sequence")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(
+            proxy_ns,
+            vec![
+                "119.29.29.29",
+                "tls://223.5.5.5",
+                "https://doh.pub/dns-query#DIRECT",
+                "https://dns.alidns.com/dns-query#h3=true",
+            ]
+        );
+
+        let proxy_policy = dns
+            .get("proxy-server-nameserver-policy")
+            .and_then(Value::as_mapping)
+            .expect("proxy-server-nameserver-policy mapping");
+        assert_eq!(
+            proxy_policy.get("+.v51124-3a.qpon").and_then(Value::as_str),
+            Some("tcp://custom-dns.example.fyi:8080")
+        );
+        let mixed: Vec<&str> = proxy_policy
+            .get("+.mixed.example")
+            .and_then(Value::as_sequence)
+            .expect("mixed policy sequence")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(mixed, vec!["223.5.5.5"]);
+        assert!(!proxy_policy.contains_key("+.proxy-only.example"));
+
+        let app_ns: Vec<&str> = dns
+            .get("nameserver")
+            .and_then(Value::as_sequence)
+            .expect("app nameserver sequence")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(
+            app_ns,
+            vec![
+                "https://1.1.1.1/dns-query#ProxyGroup",
+                "https://8.8.8.8/dns-query#ProxyGroup",
+            ]
+        );
+    }
+
+    #[test]
+    fn app_proxy_falls_back_to_default_direct_dns_and_keeps_explicit_proxy_policy() {
+        let config_str = r#"
+dns:
+  enable: true
+  nameserver:
+    - https://1.1.1.1/dns-query#ProxyGroup
+  proxy-server-nameserver-policy:
+    "+.explicit.example": "114.114.114.114"
+  nameserver-policy:
+    "+.ignored.example": "223.5.5.5"
+proxy-groups:
+  - name: "ProxyGroup"
+    type: select
+    proxies:
+      - "DIRECT"
+"#;
+
+        let config: serde_yaml_ng::Mapping =
+            serde_yaml_ng::from_str(config_str).expect("Failed to parse test yaml");
+        let out = apply_app_proxy_config(config, Some("ProxyGroup"), false, &[]);
+
+        let dns = out.get("dns").and_then(Value::as_mapping).expect("dns mapping");
+        let default_ns: Vec<&str> = dns
+            .get("default-nameserver")
+            .and_then(Value::as_sequence)
+            .expect("default-nameserver sequence")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(default_ns, vec!["223.5.5.5", "119.29.29.29"]);
+
+        let proxy_ns: Vec<&str> = dns
+            .get("proxy-server-nameserver")
+            .and_then(Value::as_sequence)
+            .expect("proxy-server-nameserver sequence")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(proxy_ns, vec!["223.5.5.5", "119.29.29.29"]);
+
+        let proxy_policy = dns
+            .get("proxy-server-nameserver-policy")
+            .and_then(Value::as_mapping)
+            .expect("proxy-server-nameserver-policy mapping");
+        assert_eq!(
+            proxy_policy.get("+.explicit.example").and_then(Value::as_str),
+            Some("114.114.114.114")
+        );
+        assert!(!proxy_policy.contains_key("+.ignored.example"));
+    }
+
+    #[test]
+    fn app_proxy_applies_direct_cn_and_custom_bypass_domains() {
+        let config_str = r#"
+dns:
+  enable: true
+  nameserver:
+    - 119.29.29.29
+    - 223.5.5.5
+proxy-groups:
+  - name: "ProxyGroup"
+    type: select
+    proxies:
+      - "DIRECT"
+"#;
+
+        let config: serde_yaml_ng::Mapping =
+            serde_yaml_ng::from_str(config_str).expect("Failed to parse test yaml");
+        let bypass = vec![
+            "corp.kuaishou.com".to_owned(),
+            "10.88.0.0/16".to_owned(),
+            "2001:db8::/32".to_owned(),
+        ];
+        let out = apply_app_proxy_config(config, Some("ProxyGroup"), true, &bypass);
+
+        let dns = out.get("dns").and_then(Value::as_mapping).expect("dns mapping");
+        let app_policy = dns
+            .get("nameserver-policy")
+            .and_then(Value::as_mapping)
+            .expect("app nameserver-policy mapping");
+        assert_eq!(
+            app_policy.get("+.corp.kuaishou.com").and_then(Value::as_str),
+            Some("system")
+        );
+        let cn_ns: Vec<&str> = app_policy
+            .get("geosite:cn")
+            .and_then(Value::as_sequence)
+            .expect("geosite:cn dns sequence")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(cn_ns, vec!["119.29.29.29", "223.5.5.5"]);
+
+        let rules: Vec<&str> = out
+            .get("rules")
+            .and_then(Value::as_sequence)
+            .expect("rules sequence")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+
+        let bypass_domain_idx = rules
+            .iter()
+            .position(|r| *r == "DOMAIN-SUFFIX,corp.kuaishou.com,DIRECT")
+            .expect("custom bypass domain rule");
+        let bypass_v4_idx = rules
+            .iter()
+            .position(|r| *r == "IP-CIDR,10.88.0.0/16,DIRECT,no-resolve")
+            .expect("custom bypass IPv4 CIDR rule");
+        let bypass_v6_idx = rules
+            .iter()
+            .position(|r| *r == "IP-CIDR6,2001:db8::/32,DIRECT,no-resolve")
+            .expect("custom bypass IPv6 CIDR rule");
+        let geosite_idx = rules
+            .iter()
+            .position(|r| *r == "GEOSITE,cn,DIRECT")
+            .expect("GEOSITE,cn rule");
+        let geoip_idx = rules
+            .iter()
+            .position(|r| *r == "GEOIP,CN,DIRECT,no-resolve")
+            .expect("GEOIP,CN rule");
+        let match_idx = rules
+            .iter()
+            .position(|r| *r == "MATCH,ProxyGroup")
+            .expect("MATCH rule");
+
+        assert!(bypass_domain_idx < geosite_idx);
+        assert!(bypass_v4_idx < geosite_idx);
+        assert!(bypass_v6_idx < geosite_idx);
+        assert!(geosite_idx < geoip_idx);
+        assert!(geoip_idx < match_idx);
+
+        let sniffer = out
+            .get("sniffer")
+            .and_then(Value::as_mapping)
+            .expect("sniffer mapping");
+        assert_eq!(sniffer.get("enable").and_then(Value::as_bool), Some(true));
+        assert_eq!(sniffer.get("parse-pure-ip").and_then(Value::as_bool), Some(true));
+        assert_eq!(
+            sniffer.get("override-destination").and_then(Value::as_bool),
+            Some(true)
+        );
+        let sniff_protocols = sniffer
+            .get("sniff")
+            .and_then(Value::as_mapping)
+            .expect("sniff mapping");
+        assert!(sniff_protocols.contains_key("TLS"));
+        assert!(sniff_protocols.contains_key("HTTP"));
+        assert!(!sniff_protocols.contains_key("QUIC"));
+        assert!(sniffer.get("skip-dst-address").and_then(Value::as_sequence).is_some());
     }
 }

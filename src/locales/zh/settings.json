@@ -13,7 +13,8 @@
       "title": "系统设置",
       "toggles": {
         "tunMode": "虚拟网卡模式",
-        "systemProxy": "系统代理"
+        "systemProxy": "系统代理",
+        "appProxy": "应用代理（无 TUN）"
       },
       "tooltips": {
         "silentStart": "程序启动时以后台模式运行，不显示程序面板"
@@ -33,7 +34,8 @@
       "tooltips": {
         "systemProxy": "修改操作系统的代理设置，如果开启失败，可手动修改操作系统的代理设置",
         "tunMode": "TUN（虚拟网卡）模式接管系统所有流量，启用时无须打开系统代理",
-        "tunUnavailable": "TUN 模式需要安装服务模式或管理员模式"
+        "tunUnavailable": "TUN 模式需要安装服务模式或管理员模式",
+        "appProxy": "无 TUN 模式，仅代理指定应用的流量，其余应用完全直连"
       },
       "actions": {
         "installService": "安装服务",
@@ -42,7 +44,8 @@
       },
       "fields": {
         "systemProxy": "系统代理",
-        "tunMode": "虚拟网卡模式"
+        "tunMode": "虚拟网卡模式",
+        "appProxy": "应用代理（无 TUN）"
       },
       "messages": {
         "installedCheckProxy": "服务已安装，内核已通过服务运行。请检查系统代理开关，若刚才的改动未生效请重新操作一次。",
@@ -276,6 +279,44 @@
     }
   },
   "modals": {
+    "appProxy": {
+      "title": "应用代理设置（无 TUN）",
+      "description": "基于 Tunless 系统扩展，在 Socket 层仅捕获此处添加的应用流量并转发到 Clash 本地端口，不创建虚拟网卡、不改路由表，未添加的应用完全原生直连。",
+      "status": {
+        "checking": "检测中...",
+        "running": "运行中",
+        "stopped": "未启动",
+        "notInstalled": "未安装 Tunless",
+        "detail": "上游端口：{{upstream}} · 捕获状态：{{capture}}"
+      },
+      "fields": {
+        "proxyGroup": "出口代理组",
+        "autoProxyGroup": "自动选择主代理组",
+        "addApp": "搜索本机应用或输入路径",
+        "selectedApps": "已添加的代理应用（{{count}}）",
+        "directCn": "国内网站 / IP 自动直连",
+        "bypassDomains": "直连域名 / 网段白名单（{{count}}）",
+        "addBypass": "添加直连域名或网段"
+      },
+      "placeholders": {
+        "addApp": "例如搜索 Antigravity、Gemini 或输入 /Applications/xxx.app",
+        "addBypass": "例如 corp.kuaishou.com、kuaishou.com、100.64.0.0/10"
+      },
+      "actions": {
+        "add": "添加",
+        "browse": "选择应用",
+        "pickApp": "选择要代理的 macOS 应用或可执行文件",
+        "refresh": "刷新引擎状态",
+        "saveAndEnable": "保存并启用",
+        "saveOnly": "仅保存列表"
+      },
+      "messages": {
+        "applied": "应用代理配置已保存并生效",
+        "emptyApps": "请先至少添加一个要代理的应用",
+        "emptyListHint": "尚未添加应用。添加后只有列表中的应用会走代理，其余所有软件完全直连（无 TUN）。",
+        "tunlessMissing": "未检测到 Tunless 引擎（期望路径：{{path}}）。请先安装官方公证版 Tunless.app。"
+      }
+    },
     "clashPort": {
       "title": "端口设置",
       "fields": {

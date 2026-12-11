@@ -17,6 +17,7 @@ import {
 import { useLockFn } from 'ahooks'
 import { useCallback, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useSearchParams } from 'react-router'
 import { closeAllConnections } from 'tauri-plugin-mihomo-api'
 
 import {
@@ -37,11 +38,13 @@ import {
 } from '@/components/connection/connection-row-view'
 import type { ConnectionRuleKind } from '@/components/connection/connection-rule'
 import { ConnectionTable } from '@/components/connection/connection-table'
+import { DomainTrafficPanel } from '@/components/connection/domain-traffic-panel'
 import { useConnectionData } from '@/hooks/use-connection-data'
 import { useConnectionSetting } from '@/hooks/use-connection-setting'
 import { usePageSearch } from '@/hooks/use-page-search'
 import { useTrafficData } from '@/hooks/use-traffic-data'
 import { useVisibility } from '@/hooks/use-visibility'
+import { useDomainTraffic } from '@/services/domain-traffic'
 import { mutate } from '@/services/mutate'
 import parseTraffic from '@/utils/parse-traffic'
 
@@ -85,18 +88,23 @@ const orderFunctionMap = ORDER_OPTIONS.reduce<Record<OrderKey, OrderFunc>>(
 )
 
 const EMPTY_CONNECTIONS: IConnectionsItem[] = []
+type ConnectionsTab = 'active' | 'closed' | 'domains'
+
 const ConnectionsPage = () => {
   const { t } = useTranslation()
   const pageVisible = useVisibility()
+  const [searchParams, setSearchParams] = useSearchParams()
   const { searchState, match, onSearch } = usePageSearch('connections')
   const hasSearch = searchState.text.length > 0
   const [curOrderOpt, setCurOrderOpt] = useState<OrderKey>('default')
   const [networkFilter, setNetworkFilter] =
     useState<NetworkFilter>(savedNetworkFilter)
   const hasFilter = networkFilter !== 'all'
-  const [connectionsType, setConnectionsType] = useState<'active' | 'closed'>(
-    'active',
-  )
+  const [localConnectionsType, setLocalConnectionsType] = useState<
+    'active' | 'closed'
+  >('active')
+  const connectionsType: ConnectionsTab =
+    searchParams.get('tab') === 'domains' ? 'domains' : localConnectionsType
 
   const {
     response: { data: connections },
@@ -105,6 +113,7 @@ const ConnectionsPage = () => {
   const {
     response: { data: traffic },
   } = useTrafficData({ enabled: pageVisible })
+  const { entries: domainTrafficEntries } = useDomainTraffic()
 
   const [setting, setSetting] = useConnectionSetting()
 
@@ -152,13 +161,20 @@ const ConnectionsPage = () => {
   const detailRef = useRef<ConnectionDetailRef>(null!)
 
   const selectConnectionsType = useCallback(
-    (type: 'active' | 'closed') => {
+    (type: ConnectionsTab) => {
       if (type === connectionsType) return
       detailRef.current?.close()
       setIsColumnManagerOpen(false)
-      setConnectionsType(type)
+      if (type === 'domains') {
+        setSearchParams({ tab: 'domains' }, { replace: true })
+      } else {
+        setLocalConnectionsType(type)
+        if (searchParams.has('tab')) {
+          setSearchParams({}, { replace: true })
+        }
+      }
     },
-    [connectionsType],
+    [connectionsType, searchParams, setSearchParams],
   )
 
   const showDetailById = useCallback(
@@ -266,8 +282,16 @@ const ConnectionsPage = () => {
             {t('connections.components.actions.closed')}{' '}
             {connections?.closedConnections.length}
           </Button>
+          <Button
+            size="small"
+            variant={connectionsType === 'domains' ? 'contained' : 'outlined'}
+            onClick={() => selectConnectionsType('domains')}
+          >
+            {t('connections.components.actions.domains')}{' '}
+            {domainTrafficEntries.length}
+          </Button>
         </ButtonGroup>
-        {!isTableLayout && (
+        {connectionsType !== 'domains' && !isTableLayout && (
           <BaseStyledSelect
             value={curOrderOpt}
             onChange={(e) => setCurOrderOpt(e.target.value as OrderKey)}
@@ -279,24 +303,26 @@ const ConnectionsPage = () => {
             ))}
           </BaseStyledSelect>
         )}
-        <BaseStyledSelect
-          style={{ width: 80 }}
-          value={networkFilter}
-          onChange={(e) => {
-            savedNetworkFilter = e.target.value as NetworkFilter
-            setNetworkFilter(savedNetworkFilter)
-          }}
-        >
-          <MenuItem value="all">
-            <span style={{ fontSize: 14 }}>All</span>
-          </MenuItem>
-          <MenuItem value="tcp">
-            <span style={{ fontSize: 14 }}>TCP</span>
-          </MenuItem>
-          <MenuItem value="udp">
-            <span style={{ fontSize: 14 }}>UDP</span>
-          </MenuItem>
-        </BaseStyledSelect>
+        {connectionsType !== 'domains' && (
+          <BaseStyledSelect
+            style={{ width: 80 }}
+            value={networkFilter}
+            onChange={(e) => {
+              savedNetworkFilter = e.target.value as NetworkFilter
+              setNetworkFilter(savedNetworkFilter)
+            }}
+          >
+            <MenuItem value="all">
+              <span style={{ fontSize: 14 }}>All</span>
+            </MenuItem>
+            <MenuItem value="tcp">
+              <span style={{ fontSize: 14 }}>TCP</span>
+            </MenuItem>
+            <MenuItem value="udp">
+              <span style={{ fontSize: 14 }}>UDP</span>
+            </MenuItem>
+          </BaseStyledSelect>
+        )}
         <Box
           sx={{
             flex: 1,
@@ -313,7 +339,7 @@ const ConnectionsPage = () => {
             onSearch={onSearch}
           />
         </Box>
-        {isTableLayout && hasTableData && (
+        {connectionsType !== 'domains' && isTableLayout && hasTableData && (
           <Tooltip title={t('connections.components.columnManager.title')}>
             <IconButton
               size="small"
@@ -327,7 +353,9 @@ const ConnectionsPage = () => {
         )}
       </Box>
 
-      {!hasTableData ? (
+      {connectionsType === 'domains' ? (
+        <DomainTrafficPanel searchText={searchState.text} match={match} />
+      ) : !hasTableData ? (
         <BaseEmpty />
       ) : isTableLayout ? (
         <ConnectionTable

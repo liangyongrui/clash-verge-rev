@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { Switch, TooltipIcon, switchChangeValue } from '@/components/base'
 import ProxyControlSwitches from '@/components/shared/proxy-control-switches'
 import { useVerge } from '@/hooks/use-verge'
+import getSystem from '@/utils/get-system'
 
 import { GuardState } from './mods/guard-state'
 import { SettingList, SettingItem } from './mods/setting-comp'
@@ -23,8 +24,19 @@ const SettingSystem = ({ onError }: Props) => {
     mutateVerge((prev) => ({ ...prev, ...patch }))
   }
 
+  const isMacOS = getSystem() === 'macos'
+
   return (
     <SettingList title={t('settings.sections.system.title')}>
+      {isMacOS && (
+        <Box data-setting-target="settings.sections.system.toggles.appProxy">
+          <ProxyControlSwitches
+            label={t('settings.sections.system.toggles.appProxy')}
+            onError={onError}
+          />
+        </Box>
+      )}
+
       <Box data-setting-target="settings.sections.system.toggles.tunMode">
         <ProxyControlSwitches
           label={t('settings.sections.system.toggles.tunMode')}
@@ -32,12 +44,14 @@ const SettingSystem = ({ onError }: Props) => {
         />
       </Box>
 
-      <Box data-setting-target="settings.sections.system.toggles.systemProxy">
-        <ProxyControlSwitches
-          label={t('settings.sections.system.toggles.systemProxy')}
-          onError={onError}
-        />
-      </Box>
+      {!isMacOS && (
+        <Box data-setting-target="settings.sections.system.toggles.systemProxy">
+          <ProxyControlSwitches
+            label={t('settings.sections.system.toggles.systemProxy')}
+            onError={onError}
+          />
+        </Box>
+      )}
 
       <SettingItem
         data-setting-target="settings.sections.system.fields.autoLaunch"

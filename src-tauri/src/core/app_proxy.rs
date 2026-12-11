@@ -1,0 +1,577 @@
+use crate::config::Config;
+use anyhow::{Context as _, Result, anyhow};
+use clash_verge_logging::{Type, logging};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, HashSet};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::path::{Path, PathBuf};
+use tokio::net::TcpStream;
+use tokio::process::Command;
+use tokio::time::{Duration, sleep, timeout};
+
+#[cfg(target_os = "macos")]
+pub const TUNLESS_BINARY_PATH: &str = "/Applications/Tunless.app/Contents/MacOS/Tunless";
+#[cfg(not(target_os = "macos"))]
+pub const TUNLESS_BINARY_PATH: &str = "";
+
+const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
+const START_TIMEOUT: Duration = Duration::from_secs(35);
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+const UPSTREAM_WAIT_ATTEMPTS: usize = 15;
+const UPSTREAM_WAIT_INTERVAL: Duration = Duration::from_millis(200);
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+pub struct InstalledAppInfo {
+    pub name: String,
+    pub path: String,
+    pub bundle_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+pub struct AppProxyStatus {
+    pub supported: bool,
+    pub tunless_installed: bool,
+    pub tunless_path: String,
+    pub enabled: bool,
+    pub running: bool,
+    pub status: String,
+    pub capture: Option<String>,
+    pub upstream: Option<String>,
+    pub apps: Vec<String>,
+    pub target_group: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TunlessStatusJson {
+    status: Option<String>,
+    capture: Option<String>,
+    upstream: Option<String>,
+}
+
+pub fn is_supported() -> bool {
+    cfg!(target_os = "macos")
+}
+
+pub fn is_tunless_installed() -> bool {
+    is_supported() && Path::new(TUNLESS_BINARY_PATH).is_file()
+}
+
+/// Convert a user-selected entry into a Tunless `--include-process` glob pattern.
+/// macOS `.app` bundles expand to `<bundle>/*` so internal helpers and sidecars are captured too.
+pub fn to_include_pattern(entry: &str) -> String {
+    let trimmed = entry.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.to_ascii_lowercase().ends_with(".app") {
+        format!("{trimmed}/*")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BypassEntry {
+    Domain(String),
+    Ipv4Cidr(String),
+    Ipv6Cidr(String),
+}
+
+pub fn normalize_bypass_entry(raw: &str) -> Option<String> {
+    let mut s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+
+    if let Some(rest) = s
+        .strip_prefix("https://")
+        .or_else(|| s.strip_prefix("http://"))
+        .or_else(|| s.strip_prefix("HTTPS://"))
+        .or_else(|| s.strip_prefix("HTTP://"))
+    {
+        s = rest;
+    }
+
+    // Drop userinfo if present (user:pass@host)
+    if let Some(at) = s.find('@') {
+        let before_slash = s.find('/').unwrap_or(s.len());
+        if at < before_slash {
+            s = &s[at + 1..];
+        }
+    }
+
+    // Preserve CIDR `/prefix` before stripping URL paths.
+    let is_cidr_candidate = s.split_once('/').is_some_and(|(addr, prefix)| {
+        prefix.chars().all(|c| c.is_ascii_digit())
+            && !prefix.is_empty()
+            && addr.parse::<IpAddr>().is_ok()
+    });
+
+    if !is_cidr_candidate {
+        if let Some(idx) = s.find(['/', '?', '#']) {
+            s = &s[..idx];
+        }
+    }
+
+    // Handle bracketed IPv6 like `[2001:db8::1]:443`
+    if let Some(rest) = s.strip_prefix('[') {
+        if let Some((v6, _)) = rest.split_once(']') {
+            s = v6;
+        }
+    } else if !is_cidr_candidate && s.matches(':').count() == 1 {
+        // Strip `:port` from host:port or ipv4:port
+        if let Some((host, port)) = s.split_once(':')
+            && port.chars().all(|c| c.is_ascii_digit())
+        {
+            s = host;
+        }
+    }
+
+    let cleaned = s
+        .trim()
+        .trim_start_matches("*.")
+        .trim_start_matches("+.")
+        .trim_start_matches('.')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+
+    if cleaned.is_empty() {
+        return None;
+    }
+
+    classify_bypass_entry(&cleaned).map(|entry| match entry {
+        BypassEntry::Domain(d) => d,
+        BypassEntry::Ipv4Cidr(c) | BypassEntry::Ipv6Cidr(c) => c,
+    })
+}
+
+pub fn classify_bypass_entry(input: &str) -> Option<BypassEntry> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if let Some((addr_str, prefix_str)) = trimmed.split_once('/') {
+        let prefix: u8 = prefix_str.parse().ok()?;
+        if let Ok(ip) = addr_str.parse::<Ipv4Addr>() {
+            return (prefix <= 32).then(|| BypassEntry::Ipv4Cidr(format!("{ip}/{prefix}")));
+        }
+        if let Ok(ip) = addr_str.parse::<Ipv6Addr>() {
+            return (prefix <= 128).then(|| BypassEntry::Ipv6Cidr(format!("{ip}/{prefix}")));
+        }
+        return None;
+    }
+
+    if let Ok(ip) = trimmed.parse::<Ipv4Addr>() {
+        return Some(BypassEntry::Ipv4Cidr(format!("{ip}/32")));
+    }
+    if let Ok(ip) = trimmed.parse::<Ipv6Addr>() {
+        return Some(BypassEntry::Ipv6Cidr(format!("{ip}/128")));
+    }
+
+    // Validate domain suffix (e.g. `cn`, `corp.kuaishou.com`)
+    if trimmed.len() > 253 {
+        return None;
+    }
+    let valid_labels = trimmed.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    });
+    if valid_labels {
+        Some(BypassEntry::Domain(trimmed.to_ascii_lowercase()))
+    } else {
+        None
+    }
+}
+
+pub fn normalize_bypass_entries(entries: &[tristr::alias::String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for raw in entries {
+        if let Some(normalized) = normalize_bypass_entry(raw)
+            && seen.insert(normalized.clone())
+        {
+            out.push(normalized);
+        }
+    }
+    out
+}
+
+pub fn normalize_app_entries(entries: &[tristr::alias::String]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for raw in entries {
+        let trimmed = raw.trim().trim_end_matches('/');
+        if !trimmed.is_empty() && seen.insert(trimmed.to_owned()) {
+            out.push(trimmed.to_owned());
+        }
+    }
+    out
+}
+
+pub async fn resolve_upstream_port() -> u16 {
+    let verge_port = Config::verge().await.latest_arc().verge_mixed_port;
+    if let Some(port) = verge_port
+        && port > 0
+    {
+        return port;
+    }
+    let clash_port = Config::clash()
+        .await
+        .latest_arc()
+        .0
+        .get("mixed-port")
+        .and_then(serde_yaml_ng::Value::as_u64)
+        .and_then(|v| u16::try_from(v).ok());
+    clash_port.filter(|&p| p > 0).unwrap_or(7897)
+}
+
+async fn wait_for_upstream_ready(port: u16) {
+    let addr = format!("127.0.0.1:{port}");
+    for _ in 0..UPSTREAM_WAIT_ATTEMPTS {
+        if let Ok(Ok(_)) = timeout(Duration::from_millis(300), TcpStream::connect(&addr)).await {
+            return;
+        }
+        sleep(UPSTREAM_WAIT_INTERVAL).await;
+    }
+}
+
+pub async fn get_status() -> AppProxyStatus {
+    let verge = Config::verge().await.latest_arc();
+    let enabled = verge.enable_app_proxy_mode.unwrap_or(false);
+    let apps = verge
+        .app_proxy_apps
+        .as_deref()
+        .map(normalize_app_entries)
+        .unwrap_or_default();
+    let target_group = verge
+        .app_proxy_group
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    drop(verge);
+
+    let supported = is_supported();
+    let tunless_installed = is_tunless_installed();
+    let mut result = AppProxyStatus {
+        supported,
+        tunless_installed,
+        tunless_path: TUNLESS_BINARY_PATH.to_owned(),
+        enabled,
+        running: false,
+        status: if !supported {
+            "unsupported".to_owned()
+        } else if !tunless_installed {
+            "not_installed".to_owned()
+        } else {
+            "disconnected".to_owned()
+        },
+        capture: None,
+        upstream: None,
+        apps,
+        target_group,
+        error: None,
+    };
+
+    if !tunless_installed {
+        return result;
+    }
+
+    match timeout(STATUS_TIMEOUT, Command::new(TUNLESS_BINARY_PATH).arg("status").output()).await {
+        Ok(Ok(output)) => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            if let Ok(parsed) = serde_json::from_str::<TunlessStatusJson>(&stdout) {
+                let state = parsed.status.unwrap_or_else(|| "disconnected".to_owned());
+                result.running = state == "connected";
+                result.status = state;
+                result.capture = parsed.capture;
+                result.upstream = parsed.upstream;
+            } else if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+                result.error = Some(if stderr.is_empty() {
+                    stdout.trim().to_owned()
+                } else {
+                    stderr
+                });
+            }
+        }
+        Ok(Err(err)) => {
+            result.error = Some(format!("Failed to run Tunless status: {err}"));
+        }
+        Err(_) => {
+            result.error = Some("Timed out checking Tunless status".to_owned());
+        }
+    }
+
+    result
+}
+
+pub async fn sync_from_config() -> Result<()> {
+    if !is_supported() {
+        return Ok(());
+    }
+
+    let verge = Config::verge().await.latest_arc();
+    let enabled = verge.enable_app_proxy_mode.unwrap_or(false);
+    let apps = verge
+        .app_proxy_apps
+        .as_deref()
+        .map(normalize_app_entries)
+        .unwrap_or_default();
+    let bypass_entries = verge
+        .app_proxy_bypass_domains
+        .as_deref()
+        .map(normalize_bypass_entries)
+        .unwrap_or_default();
+    drop(verge);
+
+    if !enabled || apps.is_empty() {
+        stop_best_effort().await;
+        return Ok(());
+    }
+
+    if !is_tunless_installed() {
+        return Err(anyhow!(
+            "Tunless.app is not installed at {TUNLESS_BINARY_PATH}. Please install Tunless.app first."
+        ));
+    }
+
+    let port = resolve_upstream_port().await;
+    flush_user_dns_cache().await;
+    wait_for_upstream_ready(port).await;
+    sleep(Duration::from_millis(300)).await;
+
+    let upstream = format!("127.0.0.1:{port}");
+    let mut cmd = Command::new(TUNLESS_BINARY_PATH);
+    cmd.args([
+        "start",
+        "--preset",
+        "clash-verge",
+        "--upstream",
+        &upstream,
+        "--dns-upstream",
+        "1.1.1.1:53",
+    ]);
+
+    for app in &apps {
+        let pattern = to_include_pattern(app);
+        if !pattern.is_empty() {
+            cmd.arg("--include-process").arg(pattern);
+        }
+    }
+
+    for entry in &bypass_entries {
+        match classify_bypass_entry(entry) {
+            Some(BypassEntry::Domain(domain)) => {
+                cmd.arg(format!("--local-domain={domain}"));
+            }
+            Some(BypassEntry::Ipv4Cidr(cidr) | BypassEntry::Ipv6Cidr(cidr)) => {
+                cmd.arg(format!("--exclude-destination={cidr}"));
+            }
+            None => {}
+        }
+    }
+
+    logging!(
+        info,
+        Type::Core,
+        "Starting Tunless app proxy for {} app(s), {} bypass rule(s) via {}",
+        apps.len(),
+        bypass_entries.len(),
+        upstream
+    );
+
+    let output = timeout(START_TIMEOUT, cmd.output())
+        .await
+        .context("Timed out waiting for Tunless start (if macOS prompted for Network Extension approval, approve Tunless in System Settings and retry)")?
+        .context("Failed to spawn Tunless binary")?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        return Err(anyhow!("Tunless start failed: {detail}"));
+    }
+
+    flush_user_dns_cache().await;
+    logging!(info, Type::Core, "Tunless app proxy started successfully");
+    Ok(())
+}
+
+pub async fn stop_best_effort() {
+    if !is_tunless_installed() {
+        return;
+    }
+
+    match timeout(STOP_TIMEOUT, Command::new(TUNLESS_BINARY_PATH).arg("stop").output()).await {
+        Ok(Ok(output)) if output.status.success() => {
+            logging!(info, Type::Core, "Tunless app proxy stopped");
+        }
+        Ok(Ok(output)) => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            logging!(warn, Type::Core, "Tunless stop exited non-zero: {}", stderr.trim());
+        }
+        Ok(Err(err)) => {
+            logging!(warn, Type::Core, "Failed to invoke Tunless stop: {err}");
+        }
+        Err(_) => {
+            logging!(warn, Type::Core, "Timed out waiting for Tunless stop");
+        }
+    }
+}
+
+pub async fn sync_on_startup() {
+    if !is_supported() {
+        return;
+    }
+    let verge = Config::verge().await.latest_arc();
+    let enabled = verge.enable_app_proxy_mode.unwrap_or(false);
+    let has_apps = verge
+        .app_proxy_apps
+        .as_deref()
+        .is_some_and(|list| !normalize_app_entries(list).is_empty());
+    drop(verge);
+
+    if enabled && has_apps {
+        if let Err(err) = sync_from_config().await {
+            logging!(warn, Type::Setup, "Failed to restore Tunless app proxy on startup: {err:#}");
+        }
+    }
+}
+
+async fn flush_user_dns_cache() {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = timeout(
+            Duration::from_secs(2),
+            Command::new("/usr/bin/dscacheutil").arg("-flushcache").output(),
+        )
+        .await;
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn collect_apps_from_dir(dir: &Path, depth: u8, out: &mut Vec<InstalledAppInfo>, seen: &mut BTreeSet<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() {
+            continue;
+        }
+        let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if file_name.ends_with(".app") {
+            let path_str = path.to_string_lossy().into_owned();
+            if seen.insert(path_str.clone()) {
+                let name = file_name.trim_end_matches(".app").to_owned();
+                let bundle_id = read_bundle_id(&path);
+                out.push(InstalledAppInfo {
+                    name,
+                    path: path_str,
+                    bundle_id,
+                });
+            }
+        } else if depth > 0 && !file_name.starts_with('.') {
+            collect_apps_from_dir(&path, depth - 1, out, seen);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn read_bundle_id(app_path: &Path) -> Option<String> {
+    let plist_path = app_path.join("Contents").join("Info.plist");
+    let content = std::fs::read_to_string(plist_path).ok()?;
+    let key_idx = content.find("<key>CFBundleIdentifier</key>")?;
+    let after_key = &content[key_idx..];
+    let start_tag = after_key.find("<string>")? + "<string>".len();
+    let rest = &after_key[start_tag..];
+    let end_tag = rest.find("</string>")?;
+    let id = rest[..end_tag].trim();
+    if id.is_empty() { None } else { Some(id.to_owned()) }
+}
+
+pub fn list_installed_apps() -> Vec<InstalledAppInfo> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut roots: Vec<PathBuf> = vec![PathBuf::from("/Applications")];
+        if let Some(home) = dirs::home_dir() {
+            roots.push(home.join("Applications"));
+        }
+        roots.push(PathBuf::from("/System/Applications"));
+
+        for root in roots {
+            collect_apps_from_dir(&root, 1, &mut out, &mut seen);
+        }
+        out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        out
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BypassEntry, classify_bypass_entry, normalize_bypass_entry};
+
+    #[test]
+    fn normalizes_urls_wildcards_domains_and_cidrs() {
+        assert_eq!(
+            normalize_bypass_entry("https://Docs.Corp.Kuaishou.com/path?a=1"),
+            Some("docs.corp.kuaishou.com".to_owned())
+        );
+        assert_eq!(
+            normalize_bypass_entry("*.corp.kuaishou.com."),
+            Some("corp.kuaishou.com".to_owned())
+        );
+        assert_eq!(
+            normalize_bypass_entry("+.kuaishou.com:8443"),
+            Some("kuaishou.com".to_owned())
+        );
+        assert_eq!(normalize_bypass_entry("CN"), Some("cn".to_owned()));
+        assert_eq!(
+            normalize_bypass_entry("100.64.0.0/10"),
+            Some("100.64.0.0/10".to_owned())
+        );
+        assert_eq!(
+            normalize_bypass_entry("10.20.30.40"),
+            Some("10.20.30.40/32".to_owned())
+        );
+        assert_eq!(
+            normalize_bypass_entry("[2001:db8::1]:443"),
+            Some("2001:db8::1/128".to_owned())
+        );
+        assert_eq!(normalize_bypass_entry("not a valid domain!"), None);
+        assert_eq!(normalize_bypass_entry("   "), None);
+    }
+
+    #[test]
+    fn classifies_domains_and_cidrs_accurately() {
+        assert_eq!(
+            classify_bypass_entry("corp.kuaishou.com"),
+            Some(BypassEntry::Domain("corp.kuaishou.com".to_owned()))
+        );
+        assert_eq!(
+            classify_bypass_entry("100.64.0.0/10"),
+            Some(BypassEntry::Ipv4Cidr("100.64.0.0/10".to_owned()))
+        );
+        assert_eq!(
+            classify_bypass_entry("fc00::/7"),
+            Some(BypassEntry::Ipv6Cidr("fc00::/7".to_owned()))
+        );
+    }
+}

@@ -26,6 +26,7 @@ import { Suspense, lazy, useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { BasePage } from '@/components/base'
+import { AppProxyHomeView } from '@/components/home/app-proxy-home-view'
 import { ClashModeCard } from '@/components/home/clash-mode-card'
 import { CurrentProxyCard } from '@/components/home/current-proxy-card'
 import { EnhancedCard } from '@/components/home/enhanced-card'
@@ -37,6 +38,7 @@ import { useVerge } from '@/hooks/use-verge'
 import { entry_lightweight_mode } from '@/services/cmds'
 import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
+import getSystem from '@/utils/get-system'
 import { openExternalUrl } from '@/utils/open-external-url'
 
 const preloadTestCard = () =>
@@ -115,7 +117,8 @@ interface HomeSettingsDialogProps {
 const HomeSettingsDialog = ({
   onClose,
   homeCards,
-}: HomeSettingsDialogProps) => {
+  isMacOS,
+}: HomeSettingsDialogProps & { isMacOS: boolean }) => {
   const { t } = useTranslation()
   const [cards, setCards] = useState<HomeCardsSettings>(homeCards)
   const { patchVerge } = useVerge()
@@ -137,42 +140,46 @@ const HomeSettingsDialog = ({
       <DialogTitle>{t('home.page.settings.title')}</DialogTitle>
       <DialogContent>
         <FormGroup>
-          <FormControlLabel
-            control={
-              <Checkbox
-                checked={cards.profile || false}
-                onChange={() => handleToggle('profile')}
+          {!isMacOS && (
+            <>
+              <FormControlLabel
+                control={
+                  <Checkbox
+                    checked={cards.profile || false}
+                    onChange={() => handleToggle('profile')}
+                  />
+                }
+                label={t('home.page.settings.cards.profile')}
               />
-            }
-            label={t('home.page.settings.cards.profile')}
-          />
-          <FormControlLabel
-            control={
-              <Checkbox
-                checked={cards.proxy || false}
-                onChange={() => handleToggle('proxy')}
+              <FormControlLabel
+                control={
+                  <Checkbox
+                    checked={cards.proxy || false}
+                    onChange={() => handleToggle('proxy')}
+                  />
+                }
+                label={t('home.page.settings.cards.currentProxy')}
               />
-            }
-            label={t('home.page.settings.cards.currentProxy')}
-          />
-          <FormControlLabel
-            control={
-              <Checkbox
-                checked={cards.network || false}
-                onChange={() => handleToggle('network')}
+              <FormControlLabel
+                control={
+                  <Checkbox
+                    checked={cards.network || false}
+                    onChange={() => handleToggle('network')}
+                  />
+                }
+                label={t('home.page.settings.cards.network')}
               />
-            }
-            label={t('home.page.settings.cards.network')}
-          />
-          <FormControlLabel
-            control={
-              <Checkbox
-                checked={cards.mode || false}
-                onChange={() => handleToggle('mode')}
+              <FormControlLabel
+                control={
+                  <Checkbox
+                    checked={cards.mode || false}
+                    onChange={() => handleToggle('mode')}
+                  />
+                }
+                label={t('home.page.settings.cards.proxyMode')}
               />
-            }
-            label={t('home.page.settings.cards.proxyMode')}
-          />
+            </>
+          )}
           <FormControlLabel
             control={
               <Checkbox
@@ -182,42 +189,46 @@ const HomeSettingsDialog = ({
             }
             label={t('home.page.settings.cards.traffic')}
           />
-          <FormControlLabel
-            control={
-              <Checkbox
-                checked={cards.test || false}
-                onChange={() => handleToggle('test')}
+          {!isMacOS && (
+            <>
+              <FormControlLabel
+                control={
+                  <Checkbox
+                    checked={cards.test || false}
+                    onChange={() => handleToggle('test')}
+                  />
+                }
+                label={t('home.page.settings.cards.tests')}
               />
-            }
-            label={t('home.page.settings.cards.tests')}
-          />
-          <FormControlLabel
-            control={
-              <Checkbox
-                checked={cards.ip || false}
-                onChange={() => handleToggle('ip')}
+              <FormControlLabel
+                control={
+                  <Checkbox
+                    checked={cards.ip || false}
+                    onChange={() => handleToggle('ip')}
+                  />
+                }
+                label={t('home.page.settings.cards.ip')}
               />
-            }
-            label={t('home.page.settings.cards.ip')}
-          />
-          <FormControlLabel
-            control={
-              <Checkbox
-                checked={cards.clashinfo || false}
-                onChange={() => handleToggle('clashinfo')}
+              <FormControlLabel
+                control={
+                  <Checkbox
+                    checked={cards.clashinfo || false}
+                    onChange={() => handleToggle('clashinfo')}
+                  />
+                }
+                label={t('home.page.settings.cards.clashInfo')}
               />
-            }
-            label={t('home.page.settings.cards.clashInfo')}
-          />
-          <FormControlLabel
-            control={
-              <Checkbox
-                checked={cards.systeminfo || false}
-                onChange={() => handleToggle('systeminfo')}
+              <FormControlLabel
+                control={
+                  <Checkbox
+                    checked={cards.systeminfo || false}
+                    onChange={() => handleToggle('systeminfo')}
+                  />
+                }
+                label={t('home.page.settings.cards.systemInfo')}
               />
-            }
-            label={t('home.page.settings.cards.systemInfo')}
-          />
+            </>
+          )}
         </FormGroup>
       </DialogContent>
       <DialogActions>
@@ -232,6 +243,7 @@ const HomeSettingsDialog = ({
 
 const HomePage = () => {
   const { t } = useTranslation()
+  const isMacOS = getSystem() === 'macos'
   const { verge } = useVerge()
   const { current, mutateProfiles } = useProfiles()
 
@@ -353,11 +365,19 @@ const HomePage = () => {
         </Box>
       }
     >
-      <Grid container spacing={1.5} columns={{ xs: 6, sm: 6, md: 12 }}>
-        {criticalCards}
+      {isMacOS ? (
+        <AppProxyHomeView
+          current={current}
+          onProfileUpdated={mutateProfiles}
+          showTraffic={Boolean(homeCards.traffic)}
+        />
+      ) : (
+        <Grid container spacing={1.5} columns={{ xs: 6, sm: 6, md: 12 }}>
+          {criticalCards}
 
-        {nonCriticalCards}
-      </Grid>
+          {nonCriticalCards}
+        </Grid>
+      )}
 
       {/* 首页设置弹窗 */}
       {settingsOpen && (
@@ -365,6 +385,7 @@ const HomePage = () => {
           key={serializeCardFlags(homeCards)}
           onClose={() => setSettingsOpen(false)}
           homeCards={homeCards}
+          isMacOS={isMacOS}
         />
       )}
     </BasePage>

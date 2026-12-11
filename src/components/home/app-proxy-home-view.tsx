@@ -1,0 +1,1432 @@
+import {
+  AddRounded,
+  AltRouteRounded,
+  AppsRounded,
+  ArrowDownwardRounded,
+  ArrowForwardRounded,
+  ArrowUpwardRounded,
+  CheckCircleOutlineRounded,
+  CloseRounded,
+  FolderOpenRounded,
+  LanguageRounded,
+  NetworkCheckRounded,
+  RefreshRounded,
+  RouterRounded,
+  ShieldOutlined,
+  SpeedOutlined,
+} from '@mui/icons-material'
+import {
+  Alert,
+  Autocomplete,
+  Box,
+  Button,
+  Chip,
+  Grid,
+  IconButton,
+  LinearProgress,
+  MenuItem,
+  Select,
+  Stack,
+  TextField,
+  Tooltip,
+  Typography,
+  alpha,
+  useTheme,
+} from '@mui/material'
+import { open as openFileDialog } from '@tauri-apps/plugin-dialog'
+import { useLockFn } from 'ahooks'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { useNavigate } from 'react-router'
+
+import { Switch } from '@/components/base'
+import { EnhancedCard } from '@/components/home/enhanced-card'
+import { EnhancedTrafficStats } from '@/components/home/enhanced-traffic-stats'
+import { HomeProfileCard } from '@/components/home/home-profile-card'
+import { useProxySelection } from '@/hooks/use-proxy-selection'
+import { useSystemState } from '@/hooks/use-system-state'
+import { useVerge } from '@/hooks/use-verge'
+import {
+  useAppRefreshers,
+  useClashConfigData,
+  useProxiesData,
+} from '@/providers/app-data-context'
+import {
+  type AppProxyStatus,
+  type InstalledAppInfo,
+  getAppProxyStatus,
+  listInstalledApps,
+  patchClashMode,
+} from '@/services/cmds'
+import delayManager from '@/services/delay'
+import {
+  isDomainCoveredByBypass,
+  useDomainTraffic,
+} from '@/services/domain-traffic'
+import { mutate } from '@/services/mutate'
+import { showNotice } from '@/services/notice-service'
+import { requestService } from '@/services/service-request'
+import {
+  type InteractableProxyMember,
+  isInteractableMember,
+  memberDetails,
+  resolveMember,
+} from '@/types/proxy-view'
+import { parseBypassEntries } from '@/utils/app-proxy-bypass'
+import { DEFAULT_DELAY_TIMEOUT } from '@/utils/delay'
+import parseTraffic from '@/utils/parse-traffic'
+
+const formatTraffic = (bytes: number) => parseTraffic(bytes).join(' ')
+
+function formatAppDisplayName(entry: string): string {
+  const trimmed = entry.replace(/\/+$/, '')
+  const base = trimmed.split('/').pop() || trimmed
+  return base.endsWith('.app') ? base.slice(0, -4) : base
+}
+
+function parseTunlessCapture(capture?: string | null): {
+  activeCount: number
+  degraded: boolean
+} {
+  if (!capture) return { activeCount: 0, degraded: false }
+  const lower = capture.toLowerCase()
+  const match = capture.match(/(\d+)\s+active/i)
+  const activeCount = match ? Number.parseInt(match[1], 10) : 0
+  const degraded = lower.includes('degraded') || lower.includes('paused')
+  return { activeCount, degraded }
+}
+
+interface AppProxyHomeViewProps {
+  current: IProfileItem | null | undefined
+  onProfileUpdated?: () => void
+  showTraffic: boolean
+}
+
+export const AppProxyHomeView = ({
+  current,
+  onProfileUpdated,
+  showTraffic,
+}: AppProxyHomeViewProps) => {
+  const { t } = useTranslation()
+  const navigate = useNavigate()
+  const theme = useTheme()
+  const isDark = theme.palette.mode === 'dark'
+
+  const { verge, mutateVerge, patchVerge } = useVerge()
+  const {
+    runState,
+    isTunModeAvailable,
+    isLoading: isCoreLoading,
+  } = useSystemState()
+  const { clashConfig } = useClashConfigData()
+  const { proxyView } = useProxiesData()
+  const { refreshProxy, refreshClashConfig } = useAppRefreshers()
+  const {
+    entries: domainEntries,
+    totalProxyUpload,
+    totalProxyDownload,
+    totalDirectUpload,
+    totalDirectDownload,
+  } = useDomainTraffic()
+  const { select: selectProxy } = useProxySelection({
+    onError: (err) => {
+      showNotice.error(err)
+      refreshProxy()
+    },
+  })
+
+  const [status, setStatus] = useState<AppProxyStatus | null>(null)
+  const [loadingStatus, setLoadingStatus] = useState(false)
+  const [syncing, setSyncing] = useState(false)
+  const [testingDelay, setTestingDelay] = useState(false)
+  const [delayTick, setDelayTick] = useState(0)
+  const [installedApps, setInstalledApps] = useState<InstalledAppInfo[]>([])
+  const [inputValue, setInputValue] = useState('')
+  const [bypassInput, setBypassInput] = useState('')
+
+  const enabled = Boolean(verge?.enable_app_proxy_mode)
+  const tunEnabled = Boolean(verge?.enable_tun_mode && !enabled)
+  const clashMode = (clashConfig?.mode || 'rule').toLowerCase()
+  const selectedApps = useMemo(
+    () => (verge?.app_proxy_apps ?? []).filter(Boolean),
+    [verge?.app_proxy_apps],
+  )
+  const configuredGroup = (verge?.app_proxy_group ?? '').trim()
+  const directCn = verge?.app_proxy_direct_cn ?? true
+  const bypassDomains = useMemo(
+    () => (verge?.app_proxy_bypass_domains ?? []).filter(Boolean),
+    [verge?.app_proxy_bypass_domains],
+  )
+
+  const refreshStatus = useCallback(async () => {
+    setLoadingStatus(true)
+    try {
+      const next = await getAppProxyStatus()
+      setStatus(next)
+    } catch {
+      // Keep previous status if poll fails transiently.
+    } finally {
+      setLoadingStatus(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshStatus()
+    void listInstalledApps()
+      .then((apps) => setInstalledApps(apps))
+      .catch(() => {})
+  }, [refreshStatus])
+
+  useEffect(() => {
+    void refreshStatus()
+    if (!enabled) return
+    const timer = window.setInterval(() => {
+      void refreshStatus()
+    }, 5000)
+    return () => window.clearInterval(timer)
+  }, [enabled, refreshStatus])
+
+  const selectableGroups = useMemo(() => {
+    if (!proxyView?.groups) return []
+    return proxyView.groups.filter((g) => g.type === 'Selector')
+  }, [proxyView])
+
+  const activeGroup = useMemo(() => {
+    if (!proxyView?.groups?.length) return undefined
+    if (configuredGroup) {
+      const matched = proxyView.groups.find((g) => g.name === configuredGroup)
+      if (matched) return matched
+    }
+    return selectableGroups[0] ?? proxyView.groups[0]
+  }, [proxyView, configuredGroup, selectableGroups])
+
+  const { groupNodes, groupMembers } = useMemo(() => {
+    void delayTick
+    if (!proxyView || !activeGroup) {
+      return {
+        groupNodes: [] as { name: string; delay: number }[],
+        groupMembers: [] as InteractableProxyMember[],
+      }
+    }
+    const items: { name: string; delay: number }[] = []
+    const members: InteractableProxyMember[] = []
+    const seen = new Set<string>()
+    for (const memberRef of activeGroup.members) {
+      try {
+        const resolved = resolveMember(proxyView, memberRef)
+        if (!isInteractableMember(resolved)) continue
+        const detail = memberDetails(resolved)
+        if (!detail?.name || detail.name === '__tunless_dns__') continue
+        if (seen.has(detail.name)) continue
+        seen.add(detail.name)
+        const delay = delayManager.getDelayFix(resolved, activeGroup.name)
+        items.push({ name: detail.name, delay })
+        members.push(resolved)
+      } catch {
+        // Ignore unresolved members.
+      }
+    }
+    return { groupNodes: items, groupMembers: members }
+  }, [proxyView, activeGroup, delayTick])
+
+  const handleTestDelay = useLockFn(async () => {
+    if (!activeGroup || groupMembers.length === 0) return
+    setTestingDelay(true)
+    try {
+      const timeout = verge?.default_latency_timeout || DEFAULT_DELAY_TIMEOUT
+      await delayManager.checkListDelay(groupMembers, activeGroup.name, timeout)
+      setDelayTick((tick) => tick + 1)
+    } catch (err) {
+      showNotice.error(err)
+    } finally {
+      setTestingDelay(false)
+    }
+  })
+
+  const topDomains = useMemo(() => domainEntries.slice(0, 6), [domainEntries])
+  const topDomainMax = useMemo(() => {
+    const first = topDomains[0]
+    return first ? Math.max(1, first.upload + first.download) : 1
+  }, [topDomains])
+
+  const availableOptions = useMemo(() => {
+    const selectedSet = new Set(selectedApps)
+    return installedApps.filter((app) => !selectedSet.has(app.path))
+  }, [installedApps, selectedApps])
+
+  const applyVergePatch = useCallback(
+    async (patch: Partial<IVergeConfig>) => {
+      setSyncing(true)
+      mutateVerge((prev) => ({ ...prev, ...patch }))
+      try {
+        await patchVerge(patch)
+        await refreshStatus()
+      } catch (err) {
+        mutateVerge()
+        showNotice.error(err)
+        throw err
+      } finally {
+        setSyncing(false)
+      }
+    },
+    [mutateVerge, patchVerge, refreshStatus],
+  )
+
+  const handleToggleEnabled = useLockFn(async (nextEnabled: boolean) => {
+    if (nextEnabled && !isCoreLoading && runState.mode === 'NotRunning') {
+      showNotice.error('settings.feedback.errors.sysproxy.coreNotReady')
+      return
+    }
+    if (nextEnabled && selectedApps.length === 0) {
+      showNotice.info('settings.modals.appProxy.messages.emptyApps')
+      return
+    }
+    try {
+      await applyVergePatch({
+        enable_app_proxy_mode: nextEnabled,
+        ...(nextEnabled
+          ? {
+              enable_tun_mode: false,
+              enable_system_proxy: false,
+            }
+          : {}),
+      })
+    } catch {
+      // Notice already shown in applyVergePatch.
+    }
+  })
+
+  const handleToggleTunFallback = useLockFn(async (nextEnabled: boolean) => {
+    if (nextEnabled && !isTunModeAvailable) {
+      requestService({
+        reason: 'tunNeedsService',
+        restore: {
+          enable_tun_mode: true,
+          enable_app_proxy_mode: false,
+          enable_system_proxy: false,
+        },
+      })
+      return
+    }
+    try {
+      await applyVergePatch({
+        enable_tun_mode: nextEnabled,
+        ...(nextEnabled
+          ? {
+              enable_app_proxy_mode: false,
+              enable_system_proxy: false,
+            }
+          : {}),
+      })
+      if (nextEnabled) {
+        await mutate(() => patchClashMode('global'), {
+          id: 'patch-clash-mode',
+          errorNotice: false,
+        })
+        await refreshClashConfig()
+        if (activeGroup?.now) {
+          selectProxy('GLOBAL', activeGroup.now)
+        }
+        showNotice.success('home.components.appProxyHome.tunEnabledNotice')
+      } else {
+        showNotice.info('home.components.appProxyHome.tunDisabledNotice')
+      }
+    } catch {
+      // Notice already shown in applyVergePatch.
+    }
+  })
+
+  const handleSwitchTunMode = useLockFn(async (nextMode: 'global' | 'rule') => {
+    try {
+      await mutate(() => patchClashMode(nextMode), {
+        id: 'patch-clash-mode',
+        errorNotice: false,
+      })
+      await refreshClashConfig()
+      if (nextMode === 'global' && activeGroup?.now) {
+        selectProxy('GLOBAL', activeGroup.now)
+      }
+    } catch (err) {
+      showNotice.error(err)
+    }
+  })
+
+  const handleGroupChange = useLockFn(async (nextGroup: string) => {
+    try {
+      await applyVergePatch({ app_proxy_group: nextGroup })
+    } catch {
+      // Notice already shown.
+    }
+  })
+
+  const handleNodeChange = useCallback(
+    (nextNode: string) => {
+      if (!activeGroup || !nextNode) return
+      selectProxy(activeGroup.name, nextNode, activeGroup.fixed ?? undefined)
+      if (tunEnabled && clashMode === 'global') {
+        selectProxy('GLOBAL', nextNode)
+      }
+    },
+    [activeGroup, clashMode, selectProxy, tunEnabled],
+  )
+
+  const addAppPaths = useLockFn(async (rawPaths: string[]) => {
+    const cleaned = rawPaths
+      .map((item) => item.trim().replace(/\/+$/, ''))
+      .filter((item) => item && !selectedApps.includes(item))
+    if (cleaned.length === 0) return
+
+    const nextApps = [...selectedApps, ...cleaned]
+    try {
+      await applyVergePatch({ app_proxy_apps: nextApps })
+      showNotice.success(
+        t('home.components.appProxyHome.addedNotice', {
+          name:
+            cleaned.length === 1
+              ? formatAppDisplayName(cleaned[0])
+              : `${cleaned.length}`,
+        }),
+      )
+    } catch {
+      // Notice already shown.
+    }
+  })
+
+  const handleAddFromInput = useCallback(() => {
+    const raw = inputValue.trim()
+    if (!raw) return
+    const matched = installedApps.find(
+      (app) =>
+        app.path === raw || app.name.toLowerCase() === raw.toLowerCase(),
+    )
+    setInputValue('')
+    void addAppPaths([matched ? matched.path : raw])
+  }, [addAppPaths, inputValue, installedApps])
+
+  const handleBrowseApp = useLockFn(async () => {
+    try {
+      const picked = await openFileDialog({
+        multiple: true,
+        directory: false,
+        defaultPath: '/Applications',
+        title: t('settings.modals.appProxy.actions.pickApp'),
+      })
+      if (!picked) return
+      const paths = Array.isArray(picked) ? picked : [picked]
+      await addAppPaths(paths)
+    } catch (err) {
+      showNotice.error(err)
+    }
+  })
+
+  const handleRemoveApp = useLockFn(async (targetPath: string) => {
+    const nextApps = selectedApps.filter((item) => item !== targetPath)
+    const shouldAutoDisable = enabled && nextApps.length === 0
+    try {
+      await applyVergePatch({
+        app_proxy_apps: nextApps,
+        ...(shouldAutoDisable ? { enable_app_proxy_mode: false } : {}),
+      })
+      if (shouldAutoDisable) {
+        showNotice.info('home.components.appProxyHome.autoDisabledEmpty')
+      } else {
+        showNotice.success(
+          t('home.components.appProxyHome.removedNotice', {
+            name: formatAppDisplayName(targetPath),
+          }),
+        )
+      }
+    } catch {
+      // Notice already shown.
+    }
+  })
+
+  const handleToggleDirectCn = useLockFn(async (nextDirectCn: boolean) => {
+    try {
+      await applyVergePatch({ app_proxy_direct_cn: nextDirectCn })
+      showNotice.success(
+        nextDirectCn
+          ? 'home.components.appProxyHome.directCnEnabledNotice'
+          : 'home.components.appProxyHome.directCnDisabledNotice',
+      )
+    } catch {
+      // Notice already shown.
+    }
+  })
+
+  const handleAddBypassFromInput = useLockFn(async () => {
+    const raw = bypassInput.trim()
+    if (!raw) return
+    const { valid, invalid } = parseBypassEntries(raw)
+    if (valid.length === 0) {
+      showNotice.error('home.components.appProxyHome.bypassInvalidNotice')
+      return
+    }
+    const existingSet = new Set(bypassDomains)
+    const toAdd = valid.filter((item) => !existingSet.has(item))
+    setBypassInput('')
+    if (toAdd.length === 0) {
+      if (invalid.length > 0) {
+        showNotice.error('home.components.appProxyHome.bypassInvalidNotice')
+      }
+      return
+    }
+    try {
+      await applyVergePatch({
+        app_proxy_bypass_domains: [...bypassDomains, ...toAdd],
+      })
+      showNotice.success(
+        t('home.components.appProxyHome.bypassAddedNotice', {
+          name: toAdd.length === 1 ? toAdd[0] : `${toAdd.length}`,
+        }),
+      )
+      if (invalid.length > 0) {
+        showNotice.info('home.components.appProxyHome.bypassInvalidNotice')
+      }
+    } catch {
+      // Notice already shown.
+    }
+  })
+
+  const handleRemoveBypass = useLockFn(async (target: string) => {
+    const nextDomains = bypassDomains.filter((item) => item !== target)
+    try {
+      await applyVergePatch({ app_proxy_bypass_domains: nextDomains })
+      showNotice.success(
+        t('home.components.appProxyHome.bypassRemovedNotice', {
+          name: target,
+        }),
+      )
+    } catch {
+      // Notice already shown.
+    }
+  })
+
+  const handleQuickBypassDomain = useLockFn(async (domain: string) => {
+    if (isDomainCoveredByBypass(domain, bypassDomains)) return
+    try {
+      await applyVergePatch({
+        app_proxy_bypass_domains: [...bypassDomains, domain],
+      })
+      showNotice.success(
+        t('home.components.appProxyHome.bypassAddedNotice', { name: domain }),
+      )
+    } catch {
+      // Notice already shown.
+    }
+  })
+
+  const isRunning = Boolean(enabled && status?.running)
+  const tunlessMissing = Boolean(status && !status.tunless_installed)
+  const { activeCount, degraded } = useMemo(
+    () => parseTunlessCapture(status?.capture),
+    [status?.capture],
+  )
+
+  const statusText = syncing
+    ? t('home.components.appProxyHome.statusSyncing')
+    : tunEnabled
+      ? t('home.components.appProxyHome.tunFallbackRunning', {
+          mode:
+            clashMode === 'global'
+              ? t('home.components.appProxyHome.tunModeGlobal')
+              : t('home.components.appProxyHome.tunModeRule'),
+        })
+      : isRunning
+        ? degraded
+          ? t('home.components.appProxyHome.statusDegraded')
+          : activeCount > 0
+            ? t('home.components.appProxyHome.statusRunning', {
+                count: activeCount,
+              })
+            : t('home.components.appProxyHome.statusRunningSimple')
+        : t('home.components.appProxyHome.statusStopped')
+
+  const statusDotColor = syncing
+    ? theme.palette.info.main
+    : tunEnabled
+      ? theme.palette.warning.main
+      : tunlessMissing || (isRunning && degraded)
+        ? theme.palette.warning.main
+        : isRunning
+          ? theme.palette.success.main
+          : theme.palette.text.disabled
+
+  return (
+    <Grid container spacing={1.5} columns={{ xs: 6, sm: 6, md: 12 }}>
+      {/* Top Left: Subscription Card */}
+      <Grid size={6}>
+        <HomeProfileCard
+          current={current}
+          onProfileUpdated={onProfileUpdated}
+        />
+      </Grid>
+
+      {/* Top Right: App Proxy Control & Outbound Node */}
+      <Grid size={6}>
+        <EnhancedCard
+          title={t('home.components.appProxyHome.controlTitle')}
+          icon={<ShieldOutlined />}
+          iconColor={tunEnabled ? 'warning' : isRunning ? 'success' : 'primary'}
+          action={
+            <Switch
+              edge="end"
+              disabled={syncing || tunlessMissing}
+              checked={enabled}
+              onChange={(_, val) => void handleToggleEnabled(val)}
+            />
+          }
+        >
+          <Stack spacing={1.5} sx={{ height: '100%', justifyContent: 'space-between' }}>
+            {tunlessMissing && !tunEnabled ? (
+              <Alert severity="warning" sx={{ py: 0.5 }}>
+                {t('settings.modals.appProxy.messages.tunlessMissing', {
+                  path: status?.tunless_path ?? '/Applications/Tunless.app',
+                })}
+              </Alert>
+            ) : (
+              <Box
+                sx={{
+                  px: 1.5,
+                  py: 1,
+                  borderRadius: 1.5,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 1,
+                  bgcolor:
+                    tunEnabled || (isRunning && degraded)
+                      ? alpha(theme.palette.warning.main, isDark ? 0.14 : 0.1)
+                      : isRunning
+                        ? alpha(theme.palette.success.main, isDark ? 0.14 : 0.1)
+                        : alpha(
+                            theme.palette.text.primary,
+                            isDark ? 0.05 : 0.04,
+                          ),
+                  border: 1,
+                  borderColor:
+                    tunEnabled || (isRunning && degraded)
+                      ? alpha(theme.palette.warning.main, 0.4)
+                      : isRunning
+                        ? alpha(theme.palette.success.main, 0.35)
+                        : 'divider',
+                }}
+              >
+                <Box
+                  sx={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 1,
+                    minWidth: 0,
+                  }}
+                >
+                  <Box
+                    sx={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: '50%',
+                      flexShrink: 0,
+                      bgcolor: statusDotColor,
+                      boxShadow: tunEnabled
+                        ? `0 0 0 3px ${alpha(theme.palette.warning.main, 0.25)}`
+                        : isRunning
+                          ? `0 0 0 3px ${alpha(theme.palette.success.main, 0.25)}`
+                          : 'none',
+                    }}
+                  />
+                  <Typography
+                    variant="body2"
+                    noWrap
+                    title={statusText}
+                    sx={{
+                      fontWeight: tunEnabled || isRunning ? 500 : 400,
+                      color:
+                        tunEnabled || isRunning
+                          ? 'text.primary'
+                          : 'text.secondary',
+                    }}
+                  >
+                    {statusText}
+                  </Typography>
+                </Box>
+                <Tooltip title={t('settings.modals.appProxy.actions.refresh')}>
+                  <span>
+                    <IconButton
+                      size="small"
+                      disabled={loadingStatus}
+                      onClick={() => void refreshStatus()}
+                      sx={{ p: 0.5 }}
+                    >
+                      <RefreshRounded sx={{ fontSize: 16 }} />
+                    </IconButton>
+                  </span>
+                </Tooltip>
+              </Box>
+            )}
+
+            <Box>
+              <Box
+                sx={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  mb: 0.75,
+                }}
+              >
+                <Typography variant="caption" color="text.secondary">
+                  {t('home.components.appProxyHome.outboundNode')}
+                </Typography>
+
+                <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+                  {selectableGroups.length > 1 ? (
+                    <Select
+                      variant="standard"
+                      disableUnderline
+                      size="small"
+                      disabled={syncing}
+                      value={activeGroup?.name ?? ''}
+                      onChange={(e) => void handleGroupChange(e.target.value)}
+                      sx={{
+                        fontSize: 12,
+                        color: 'text.secondary',
+                        '& .MuiSelect-select': { py: 0, pr: '20px !important' },
+                      }}
+                    >
+                      {selectableGroups.map((group) => (
+                        <MenuItem key={group.name} value={group.name}>
+                          <Typography variant="caption">{group.name}</Typography>
+                        </MenuItem>
+                      ))}
+                    </Select>
+                  ) : activeGroup ? (
+                    <Typography variant="caption" color="text.secondary">
+                      {activeGroup.name}
+                    </Typography>
+                  ) : null}
+
+                  <Tooltip title={t('home.components.appProxyHome.testDelay')}>
+                    <span>
+                      <IconButton
+                        size="small"
+                        disabled={
+                          testingDelay ||
+                          !activeGroup ||
+                          groupMembers.length === 0
+                        }
+                        onClick={() => void handleTestDelay()}
+                        sx={{ p: 0.35 }}
+                      >
+                        <NetworkCheckRounded sx={{ fontSize: 15 }} />
+                      </IconButton>
+                    </span>
+                  </Tooltip>
+                </Stack>
+              </Box>
+
+              <Select
+                fullWidth
+                size="small"
+                disabled={!activeGroup || groupNodes.length === 0}
+                value={activeGroup?.now ?? ''}
+                displayEmpty
+                onChange={(e) => handleNodeChange(e.target.value)}
+                renderValue={(value) => {
+                  if (!value) {
+                    return (
+                      <Typography variant="body2" color="text.secondary">
+                        {t('home.components.appProxyHome.noNodes')}
+                      </Typography>
+                    )
+                  }
+                  const currentNode = groupNodes.find((n) => n.name === value)
+                  return (
+                    <Box
+                      sx={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 1,
+                        width: '100%',
+                        pr: 1,
+                      }}
+                    >
+                      <Typography variant="body2" noWrap sx={{ fontWeight: 500 }}>
+                        {value}
+                      </Typography>
+                      {currentNode && currentNode.delay > 0 && currentNode.delay < 10000 && (
+                        <Chip
+                          size="small"
+                          label={`${currentNode.delay} ms`}
+                          sx={{
+                            height: 20,
+                            fontSize: 11,
+                            bgcolor: alpha(theme.palette.success.main, 0.12),
+                            color: 'success.main',
+                          }}
+                        />
+                      )}
+                    </Box>
+                  )
+                }}
+              >
+                {groupNodes.map((node) => (
+                  <MenuItem key={node.name} value={node.name}>
+                    <Box
+                      sx={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        width: '100%',
+                        gap: 1,
+                      }}
+                    >
+                      <Typography variant="body2" noWrap>
+                        {node.name}
+                      </Typography>
+                      {node.delay > 0 && node.delay < 10000 && (
+                        <Typography variant="caption" color="text.secondary">
+                          {node.delay} ms
+                        </Typography>
+                      )}
+                    </Box>
+                  </MenuItem>
+                ))}
+              </Select>
+            </Box>
+
+            <Box
+              sx={{
+                pt: 1,
+                borderTop: 1,
+                borderColor: 'divider',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 1,
+              }}
+            >
+              <Tooltip title={t('home.components.appProxyHome.tunFallbackTooltip')}>
+                <Box
+                  sx={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 0.75,
+                    minWidth: 0,
+                  }}
+                >
+                  <RouterRounded
+                    sx={{
+                      fontSize: 16,
+                      color: tunEnabled ? 'warning.main' : 'text.secondary',
+                      flexShrink: 0,
+                    }}
+                  />
+                  <Typography
+                    variant="caption"
+                    noWrap
+                    sx={{
+                      fontWeight: tunEnabled ? 600 : 500,
+                      color: tunEnabled ? 'warning.main' : 'text.secondary',
+                    }}
+                  >
+                    {t('home.components.appProxyHome.tunFallbackLabel')}
+                  </Typography>
+                </Box>
+              </Tooltip>
+
+              <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+                {tunEnabled && (
+                  <Chip
+                    size="small"
+                    clickable
+                    onClick={() =>
+                      void handleSwitchTunMode(
+                        clashMode === 'global' ? 'rule' : 'global',
+                      )
+                    }
+                    label={
+                      clashMode === 'global'
+                        ? t('home.components.appProxyHome.tunModeGlobal')
+                        : t('home.components.appProxyHome.tunModeRule')
+                    }
+                    sx={{
+                      height: 20,
+                      fontSize: 11,
+                      bgcolor: alpha(theme.palette.warning.main, 0.14),
+                      color: 'warning.main',
+                      fontWeight: 600,
+                    }}
+                  />
+                )}
+                <Switch
+                  size="small"
+                  edge="end"
+                  disabled={syncing}
+                  checked={tunEnabled}
+                  onChange={(_, val) => void handleToggleTunFallback(val)}
+                />
+              </Stack>
+            </Box>
+          </Stack>
+        </EnhancedCard>
+      </Grid>
+
+      {/* Middle Full-Width: Proxied Applications Card */}
+      <Grid size={12}>
+        <EnhancedCard
+          title={t('home.components.appProxyHome.appsTitle', {
+            count: selectedApps.length,
+          })}
+          icon={<AppsRounded />}
+          iconColor="info"
+          action={
+            <Button
+              size="small"
+              variant="outlined"
+              disabled={syncing}
+              startIcon={<FolderOpenRounded />}
+              onClick={() => void handleBrowseApp()}
+              sx={{ textTransform: 'none' }}
+            >
+              {t('home.components.appProxyHome.browseApps')}
+            </Button>
+          }
+        >
+          <Stack spacing={1.5}>
+            {syncing && (
+              <LinearProgress sx={{ borderRadius: 1, height: 3 }} />
+            )}
+
+            <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+              <Autocomplete
+                freeSolo
+                fullWidth
+                size="small"
+                disabled={syncing}
+                value={null}
+                options={availableOptions}
+                getOptionLabel={(option) =>
+                  typeof option === 'string'
+                    ? option
+                    : `${option.name} (${option.path})`
+                }
+                inputValue={inputValue}
+                onInputChange={(_, val, reason) => {
+                  if (reason === 'input' || reason === 'clear') {
+                    setInputValue(val)
+                  } else if (reason === 'reset') {
+                    setInputValue('')
+                  }
+                }}
+                onChange={(_, value) => {
+                  setInputValue('')
+                  if (!value) return
+                  const target =
+                    typeof value === 'string' ? value : value.path
+                  void addAppPaths([target])
+                }}
+                renderOption={(props, option) => {
+                  const { key: _key, ...optionProps } = props
+                  return (
+                    <li key={option.path} {...optionProps}>
+                      <Box>
+                        <Typography variant="body2">{option.name}</Typography>
+                        <Typography variant="caption" color="text.secondary">
+                          {option.path}
+                        </Typography>
+                      </Box>
+                    </li>
+                  )
+                }}
+                renderInput={(params) => (
+                  <TextField
+                    {...params}
+                    placeholder={t(
+                      'home.components.appProxyHome.searchPlaceholder',
+                    )}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && inputValue.trim()) {
+                        e.preventDefault()
+                        handleAddFromInput()
+                      }
+                    }}
+                  />
+                )}
+              />
+
+              <Tooltip title={t('settings.modals.appProxy.actions.add')}>
+                <span>
+                  <IconButton
+                    color="primary"
+                    disabled={syncing || !inputValue.trim()}
+                    onClick={handleAddFromInput}
+                    sx={{
+                      border: 1,
+                      borderColor: 'divider',
+                      borderRadius: 1.5,
+                    }}
+                  >
+                    <AddRounded fontSize="small" />
+                  </IconButton>
+                </span>
+              </Tooltip>
+            </Stack>
+
+            {selectedApps.length === 0 ? (
+              <Box
+                sx={{
+                  py: 3,
+                  px: 2,
+                  textAlign: 'center',
+                  borderRadius: 1.5,
+                  border: '1px dashed',
+                  borderColor: 'divider',
+                  bgcolor: alpha(
+                    theme.palette.text.primary,
+                    isDark ? 0.02 : 0.015,
+                  ),
+                }}
+              >
+                <Typography variant="body2" color="text.secondary">
+                  {t('home.components.appProxyHome.emptyHint')}
+                </Typography>
+              </Box>
+            ) : (
+              <Grid
+                container
+                spacing={1.25}
+                columns={{ xs: 6, sm: 12 }}
+              >
+                {selectedApps.map((appPath) => (
+                  <Grid size={6} key={appPath}>
+                    <Box
+                      sx={{
+                        px: 1.5,
+                        py: 1,
+                        borderRadius: 1.5,
+                        border: 1,
+                        borderColor: 'divider',
+                        bgcolor: isDark
+                          ? alpha('#ffffff', 0.03)
+                          : alpha(theme.palette.primary.main, 0.025),
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 1.25,
+                        transition: 'border-color 0.15s, background-color 0.15s',
+                        '&:hover': {
+                          borderColor: alpha(theme.palette.primary.main, 0.45),
+                        },
+                      }}
+                    >
+                      <Box
+                        sx={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 1.25,
+                          minWidth: 0,
+                          flex: 1,
+                        }}
+                      >
+                        <Box
+                          sx={{
+                            width: 32,
+                            height: 32,
+                            borderRadius: 1.25,
+                            flexShrink: 0,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            bgcolor: alpha(theme.palette.primary.main, 0.12),
+                            color: 'primary.main',
+                          }}
+                        >
+                          <AppsRounded sx={{ fontSize: 18 }} />
+                        </Box>
+                        <Box sx={{ minWidth: 0, flex: 1 }}>
+                          <Typography
+                            variant="body2"
+                            noWrap
+                            sx={{ fontWeight: 600, lineHeight: 1.3 }}
+                          >
+                            {formatAppDisplayName(appPath)}
+                          </Typography>
+                          <Tooltip title={appPath} placement="bottom-start">
+                            <Typography
+                              variant="caption"
+                              color="text.secondary"
+                              noWrap
+                              sx={{ display: 'block', lineHeight: 1.3 }}
+                            >
+                              {appPath}
+                            </Typography>
+                          </Tooltip>
+                        </Box>
+                      </Box>
+
+                      <IconButton
+                        size="small"
+                        disabled={syncing}
+                        onClick={() => void handleRemoveApp(appPath)}
+                        sx={{
+                          flexShrink: 0,
+                          color: 'text.secondary',
+                          '&:hover': {
+                            color: 'error.main',
+                            bgcolor: alpha(theme.palette.error.main, 0.1),
+                          },
+                        }}
+                      >
+                        <CloseRounded sx={{ fontSize: 16 }} />
+                      </IconButton>
+                    </Box>
+                  </Grid>
+                ))}
+              </Grid>
+            )}
+          </Stack>
+        </EnhancedCard>
+      </Grid>
+
+      {/* Direct Bypass Domains & CN Direct Card */}
+      <Grid size={12}>
+        <EnhancedCard
+          title={t('home.components.appProxyHome.bypassTitle')}
+          icon={<AltRouteRounded />}
+          iconColor="success"
+          action={
+            <Tooltip title={t('home.components.appProxyHome.directCnTooltip')}>
+              <Stack
+                direction="row"
+                spacing={0.75}
+                sx={{ alignItems: 'center' }}
+              >
+                <Typography
+                  variant="body2"
+                  color="text.secondary"
+                  sx={{ fontSize: 13, userSelect: 'none' }}
+                >
+                  {t('home.components.appProxyHome.directCnLabel')}
+                </Typography>
+                <Switch
+                  edge="end"
+                  disabled={syncing}
+                  checked={directCn}
+                  onChange={(_, val) => void handleToggleDirectCn(val)}
+                />
+              </Stack>
+            </Tooltip>
+          }
+        >
+          <Stack spacing={1.25}>
+            <Typography variant="caption" color="text.secondary">
+              {t('home.components.appProxyHome.bypassHint')}
+            </Typography>
+
+            <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+              <TextField
+                fullWidth
+                size="small"
+                disabled={syncing}
+                value={bypassInput}
+                onChange={(e) => setBypassInput(e.target.value)}
+                placeholder={t(
+                  'home.components.appProxyHome.bypassPlaceholder',
+                )}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && bypassInput.trim()) {
+                    e.preventDefault()
+                    void handleAddBypassFromInput()
+                  }
+                }}
+              />
+
+              <Tooltip title={t('settings.modals.appProxy.actions.add')}>
+                <span>
+                  <IconButton
+                    color="primary"
+                    disabled={syncing || !bypassInput.trim()}
+                    onClick={() => void handleAddBypassFromInput()}
+                    sx={{
+                      border: 1,
+                      borderColor: 'divider',
+                      borderRadius: 1.5,
+                    }}
+                  >
+                    <AddRounded fontSize="small" />
+                  </IconButton>
+                </span>
+              </Tooltip>
+            </Stack>
+
+            {bypassDomains.length === 0 ? (
+              <Box
+                sx={{
+                  py: 2,
+                  px: 2,
+                  textAlign: 'center',
+                  borderRadius: 1.5,
+                  border: '1px dashed',
+                  borderColor: 'divider',
+                  bgcolor: alpha(
+                    theme.palette.text.primary,
+                    isDark ? 0.02 : 0.015,
+                  ),
+                }}
+              >
+                <Typography variant="body2" color="text.secondary">
+                  {t('home.components.appProxyHome.bypassEmptyHint')}
+                </Typography>
+              </Box>
+            ) : (
+              <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
+                {bypassDomains.map((domain) => (
+                  <Chip
+                    key={domain}
+                    label={domain}
+                    size="small"
+                    variant="outlined"
+                    disabled={syncing}
+                    onDelete={() => void handleRemoveBypass(domain)}
+                    sx={{
+                      borderRadius: 1.25,
+                      bgcolor: isDark
+                        ? alpha('#ffffff', 0.03)
+                        : alpha(theme.palette.success.main, 0.04),
+                      borderColor: alpha(theme.palette.success.main, 0.35),
+                      '& .MuiChip-label': {
+                        fontFamily: 'monospace',
+                        fontSize: 12.5,
+                      },
+                    }}
+                  />
+                ))}
+              </Box>
+            )}
+          </Stack>
+        </EnhancedCard>
+      </Grid>
+
+      {/* Top Domains Traffic Card */}
+      <Grid size={12}>
+        <EnhancedCard
+          title={t('home.components.appProxyHome.domainStatsTitle', {
+            count: domainEntries.length,
+          })}
+          icon={<LanguageRounded />}
+          iconColor="primary"
+          action={
+            <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+              {domainEntries.length > 0 && (
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  sx={{ display: { xs: 'none', sm: 'inline' } }}
+                >
+                  {`${t('connections.domainStats.routeProxy')} ${formatTraffic(totalProxyUpload + totalProxyDownload)} · ${t('connections.domainStats.routeDirect')} ${formatTraffic(totalDirectUpload + totalDirectDownload)}`}
+                </Typography>
+              )}
+              <Button
+                size="small"
+                variant="text"
+                endIcon={<ArrowForwardRounded sx={{ fontSize: 15 }} />}
+                onClick={() => void navigate('/connections?tab=domains')}
+                sx={{ textTransform: 'none', minWidth: 'fit-content' }}
+              >
+                {t('home.components.appProxyHome.viewAllDomains')}
+              </Button>
+            </Stack>
+          }
+        >
+          {topDomains.length === 0 ? (
+            <Box
+              sx={{
+                py: 2,
+                px: 2,
+                textAlign: 'center',
+                borderRadius: 1.5,
+                border: '1px dashed',
+                borderColor: 'divider',
+                bgcolor: alpha(
+                  theme.palette.text.primary,
+                  isDark ? 0.02 : 0.015,
+                ),
+              }}
+            >
+              <Typography variant="body2" color="text.secondary">
+                {t('home.components.appProxyHome.domainStatsEmpty')}
+              </Typography>
+            </Box>
+          ) : (
+            <Stack spacing={1}>
+              {topDomains.map((item) => {
+                const total = item.upload + item.download
+                const pct = Math.max(2, Math.round((total / topDomainMax) * 100))
+                const hasProxy = item.proxyUpload + item.proxyDownload > 0
+                const hasDirect = item.directUpload + item.directDownload > 0
+                const routeKind =
+                  hasProxy && hasDirect
+                    ? 'mixed'
+                    : hasDirect
+                      ? 'direct'
+                      : 'proxy'
+                const routeColor =
+                  routeKind === 'direct'
+                    ? theme.palette.success.main
+                    : routeKind === 'mixed'
+                      ? theme.palette.info.main
+                      : theme.palette.primary.main
+                const covered =
+                  !item.isIp &&
+                  isDomainCoveredByBypass(item.domain, bypassDomains)
+
+                return (
+                  <Box key={item.domain} sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
+                    <Box
+                      sx={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 1,
+                      }}
+                    >
+                      <Box
+                        sx={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 0.75,
+                          minWidth: 0,
+                          flex: 1,
+                        }}
+                      >
+                        <Typography
+                          variant="body2"
+                          noWrap
+                          title={item.domain}
+                          sx={{ fontFamily: 'monospace', fontWeight: 500 }}
+                        >
+                          {item.domain}
+                        </Typography>
+                        <Chip
+                          size="small"
+                          label={
+                            routeKind === 'direct'
+                              ? t('connections.domainStats.routeDirect')
+                              : routeKind === 'mixed'
+                                ? t('connections.domainStats.routeMixed')
+                                : t('connections.domainStats.routeProxy')
+                          }
+                          sx={{
+                            height: 18,
+                            fontSize: 10.5,
+                            bgcolor: alpha(routeColor, 0.12),
+                            color: routeColor,
+                          }}
+                        />
+                      </Box>
+
+                      <Stack
+                        direction="row"
+                        spacing={1.25}
+                        sx={{ alignItems: 'center', flexShrink: 0 }}
+                      >
+                        <Stack
+                          direction="row"
+                          spacing={0.25}
+                          sx={{
+                            alignItems: 'center',
+                            color: 'text.secondary',
+                            display: { xs: 'none', sm: 'flex' },
+                          }}
+                        >
+                          <ArrowUpwardRounded sx={{ fontSize: 12 }} />
+                          <Typography
+                            variant="caption"
+                            sx={{ fontFamily: 'monospace' }}
+                          >
+                            {formatTraffic(item.upload)}
+                          </Typography>
+                          <ArrowDownwardRounded sx={{ fontSize: 12, ml: 0.5 }} />
+                          <Typography
+                            variant="caption"
+                            sx={{ fontFamily: 'monospace' }}
+                          >
+                            {formatTraffic(item.download)}
+                          </Typography>
+                        </Stack>
+
+                        <Typography
+                          variant="caption"
+                          sx={{
+                            fontFamily: 'monospace',
+                            fontWeight: 600,
+                            minWidth: 62,
+                            textAlign: 'right',
+                          }}
+                        >
+                          {formatTraffic(total)}
+                        </Typography>
+
+                        {!item.isIp && (
+                          covered ? (
+                            <CheckCircleOutlineRounded
+                              sx={{ fontSize: 16, color: 'success.main' }}
+                            />
+                          ) : routeKind !== 'direct' ? (
+                            <Tooltip
+                              title={t('connections.domainStats.addBypass')}
+                            >
+                              <span>
+                                <IconButton
+                                  size="small"
+                                  disabled={syncing}
+                                  onClick={() =>
+                                    void handleQuickBypassDomain(item.domain)
+                                  }
+                                  sx={{ p: 0.25, color: 'success.main' }}
+                                >
+                                  <AltRouteRounded sx={{ fontSize: 15 }} />
+                                </IconButton>
+                              </span>
+                            </Tooltip>
+                          ) : null
+                        )}
+                      </Stack>
+                    </Box>
+
+                    <LinearProgress
+                      variant="determinate"
+                      value={pct}
+                      sx={{
+                        height: 3.5,
+                        borderRadius: 2,
+                        bgcolor: alpha(routeColor, 0.12),
+                        '& .MuiLinearProgress-bar': {
+                          borderRadius: 2,
+                          bgcolor: routeColor,
+                        },
+                      }}
+                    />
+                  </Box>
+                )
+              })}
+            </Stack>
+          )}
+        </EnhancedCard>
+      </Grid>
+
+      {/* Bottom: Traffic Stats (optional) */}
+      {showTraffic && (
+        <Grid size={12}>
+          <EnhancedCard
+            title={t('home.page.cards.trafficStats')}
+            icon={<SpeedOutlined />}
+            iconColor="secondary"
+          >
+            <EnhancedTrafficStats />
+          </EnhancedCard>
+        </Grid>
+      )}
+    </Grid>
+  )
+}

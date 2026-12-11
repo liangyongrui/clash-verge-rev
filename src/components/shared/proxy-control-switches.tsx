@@ -11,6 +11,7 @@ import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { type DialogRef, Switch, TooltipIcon } from '@/components/base'
+import { AppProxyViewer } from '@/components/setting/mods/app-proxy-viewer'
 import { SysproxyViewer } from '@/components/setting/mods/sysproxy-viewer'
 import { TunViewer } from '@/components/setting/mods/tun-viewer'
 import { useServiceUninstaller } from '@/hooks/use-service-uninstaller'
@@ -143,14 +144,19 @@ const ProxyControlSwitches = ({
 
   const sysproxyRef = useRef<DialogRef>(null)
   const tunRef = useRef<DialogRef>(null)
+  const appProxyRef = useRef<DialogRef>(null)
 
-  const { enable_tun_mode } = verge ?? {}
+  const { enable_tun_mode, enable_app_proxy_mode, app_proxy_apps } = verge ?? {}
 
   // Enabling needs a running core; disabling only writes OS state and must stay available.
   const handleSystemProxyToggle = async (value: boolean) => {
     if (value && !isLoading && runState.mode === 'NotRunning') {
       showNotice.error('settings.feedback.errors.sysproxy.coreNotReady')
       return false
+    }
+    if (value && enable_app_proxy_mode) {
+      mutateVerge((prev) => ({ ...prev, enable_app_proxy_mode: false }))
+      await patchVerge({ enable_app_proxy_mode: false })
     }
     await toggleSystemProxy(value)
   }
@@ -163,8 +169,42 @@ const ProxyControlSwitches = ({
       })
       return false
     }
-    mutateVerge((prev) => ({ ...prev, enable_tun_mode: value }))
-    await patchVerge({ enable_tun_mode: value })
+    const patch: Partial<IVergeConfig> = {
+      enable_tun_mode: value,
+      ...(value && enable_app_proxy_mode
+        ? { enable_app_proxy_mode: false }
+        : {}),
+    }
+    mutateVerge((prev) => ({ ...prev, ...patch }))
+    await patchVerge(patch)
+  }
+
+  const handleAppProxyToggle = async (value: boolean) => {
+    if (value && !isLoading && runState.mode === 'NotRunning') {
+      showNotice.error('settings.feedback.errors.sysproxy.coreNotReady')
+      return false
+    }
+    if (value && (!app_proxy_apps || app_proxy_apps.length === 0)) {
+      appProxyRef.current?.open()
+      showNotice.info('settings.modals.appProxy.messages.emptyApps')
+      return false
+    }
+    const patch: Partial<IVergeConfig> = {
+      enable_app_proxy_mode: value,
+      ...(value
+        ? {
+            enable_tun_mode: false,
+            enable_system_proxy: false,
+          }
+        : {}),
+    }
+    mutateVerge((prev) => ({ ...prev, ...patch }))
+    try {
+      await patchVerge(patch)
+    } catch (err) {
+      mutateVerge()
+      throw err
+    }
   }
 
   const onUninstallService = useLockFn(async () => {
@@ -178,6 +218,8 @@ const ProxyControlSwitches = ({
   const isSystemProxyMode =
     label === t('settings.sections.system.toggles.systemProxy') || !label
   const isTunMode = label === t('settings.sections.system.toggles.tunMode')
+  const isAppProxyMode =
+    label === t('settings.sections.system.toggles.appProxy')
 
   return (
     <Box sx={{ width: '100%', pr: noRightPadding ? 1 : 2 }}>
@@ -230,8 +272,21 @@ const ProxyControlSwitches = ({
         />
       )}
 
+      {isAppProxyMode && (
+        <SwitchRow
+          label={t('settings.sections.proxyControl.fields.appProxy')}
+          active={Boolean(enable_app_proxy_mode)}
+          infoTitle={t('settings.sections.proxyControl.tooltips.appProxy')}
+          onInfoClick={() => appProxyRef.current?.open()}
+          onToggle={handleAppProxyToggle}
+          onError={onError}
+          highlight={Boolean(enable_app_proxy_mode)}
+        />
+      )}
+
       {isSystemProxyMode && <SysproxyViewer ref={sysproxyRef} />}
       {isTunMode && <TunViewer ref={tunRef} />}
+      {isAppProxyMode && <AppProxyViewer ref={appProxyRef} />}
     </Box>
   )
 }

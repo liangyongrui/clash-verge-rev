@@ -13,7 +13,8 @@
       "title": "System Setting",
       "toggles": {
         "tunMode": "Tun Mode",
-        "systemProxy": "System Proxy"
+        "systemProxy": "System Proxy",
+        "appProxy": "App Proxy (TUN-less)"
       },
       "tooltips": {
         "silentStart": "Start the program in background mode without displaying the panel"
@@ -33,7 +34,8 @@
       "tooltips": {
         "systemProxy": "Enable to modify the operating system's proxy settings. If enabling fails, modify the operating system's proxy settings manually",
         "tunMode": "Tun (Virtual NIC) mode: Captures all system traffic, when enabled, there is no need to enable system proxy.",
-        "tunUnavailable": "TUN requires Service Mode or Admin Mode"
+        "tunUnavailable": "TUN requires Service Mode or Admin Mode",
+        "appProxy": "TUN-less per-app transparent proxy: only selected apps go through the proxy, all other apps connect directly."
       },
       "actions": {
         "installService": "Install Service",
@@ -42,7 +44,8 @@
       },
       "fields": {
         "systemProxy": "System Proxy",
-        "tunMode": "Tun Mode"
+        "tunMode": "Tun Mode",
+        "appProxy": "App Proxy (TUN-less)"
       },
       "messages": {
         "installedCheckProxy": "The service is installed and the core is running through it. Check the system proxy switch and make your change again if it did not take.",
@@ -276,6 +279,44 @@
     }
   },
   "modals": {
+    "appProxy": {
+      "title": "App Proxy Settings (TUN-less)",
+      "description": "Powered by Tunless system extension. Captures only selected apps at the socket layer and forwards them to Clash without a virtual NIC, route changes, or fake IPs. Unlisted apps connect natively.",
+      "status": {
+        "checking": "Checking...",
+        "running": "Running",
+        "stopped": "Stopped",
+        "notInstalled": "Tunless Missing",
+        "detail": "Upstream: {{upstream}} · Capture: {{capture}}"
+      },
+      "fields": {
+        "proxyGroup": "Outbound Proxy Group",
+        "autoProxyGroup": "Auto-select primary proxy group",
+        "addApp": "Search installed apps or enter path",
+        "selectedApps": "Proxied Applications ({{count}})",
+        "directCn": "Direct CN Sites & IPs",
+        "bypassDomains": "Direct Bypass Domains / CIDRs ({{count}})",
+        "addBypass": "Add direct bypass domain or CIDR"
+      },
+      "placeholders": {
+        "addApp": "Search e.g. Antigravity, Gemini or enter /Applications/App.app",
+        "addBypass": "e.g. corp.example.com, example.cn, 100.64.0.0/10"
+      },
+      "actions": {
+        "add": "Add",
+        "browse": "Browse",
+        "pickApp": "Select macOS application or executable to proxy",
+        "refresh": "Refresh status",
+        "saveAndEnable": "Save & Enable",
+        "saveOnly": "Save List Only"
+      },
+      "messages": {
+        "applied": "App Proxy settings applied",
+        "emptyApps": "Add at least one application before enabling App Proxy",
+        "emptyListHint": "No apps added yet. Only apps in this list will be proxied; everything else stays direct without TUN.",
+        "tunlessMissing": "Tunless engine not found at {{path}}. Please install the notarized Tunless.app first."
+      }
+    },
     "clashPort": {
       "title": "Port Config",
       "fields": {

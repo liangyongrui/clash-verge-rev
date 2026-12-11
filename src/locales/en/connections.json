@@ -24,12 +24,35 @@
     "actions": {
       "active": "Active",
       "closed": "Closed",
+      "domains": "By Domain",
       "closeConnection": "Close Connection"
     },
     "columnManager": {
       "title": "Columns",
       "dragHandle": "Drag handle"
     }
+  },
+  "domainStats": {
+    "summaryDomains": "{{count}} domains",
+    "proxyTotal": "Proxied",
+    "directTotal": "Direct",
+    "since": "Since {{time}}",
+    "filterAll": "All Routes",
+    "filterProxy": "Proxied Only",
+    "filterDirect": "Direct Only",
+    "sortTotal": "Total Traffic",
+    "sortDownload": "Download",
+    "sortUpload": "Upload",
+    "sortConnections": "Connections",
+    "sortRecent": "Most Recent",
+    "reset": "Reset",
+    "empty": "No domain traffic recorded yet. Traffic will accumulate automatically while App Proxy is active.",
+    "routeProxy": "Proxy",
+    "routeDirect": "Direct",
+    "routeMixed": "Mixed",
+    "connCount": "{{count}} conn",
+    "addBypass": "Bypass",
+    "bypassed": "Bypassed"
   },
   "ruleDialog": {
     "title": "Add rule…",

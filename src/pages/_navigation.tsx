@@ -16,6 +16,7 @@ import ProxiesSvg from '@/assets/image/itemicon/proxies.svg?react'
 import RulesSvg from '@/assets/image/itemicon/rules.svg?react'
 import SettingsSvg from '@/assets/image/itemicon/settings.svg?react'
 import UnlockSvg from '@/assets/image/itemicon/unlock.svg?react'
+import getSystem from '@/utils/get-system'
 
 import { navigationItems } from './_navigation-meta'
 import ConnectionsPage from './connections'
@@ -33,6 +34,8 @@ type NavigationItem = {
   icon: ReactNode[]
   Component: ComponentType
 }
+
+const isMacOS = getSystem() === 'macos'
 
 export const navItems: NavigationItem[] = [
   {
@@ -55,21 +58,29 @@ export const navItems: NavigationItem[] = [
     icon: [<LanguageOutlinedIcon key="mui" />, <ConnectionsSvg key="svg" />],
     Component: ConnectionsPage,
   },
-  {
-    ...navigationItems.rules,
-    icon: [<ForkRightOutlinedIcon key="mui" />, <RulesSvg key="svg" />],
-    Component: RulesPage,
-  },
+  ...(!isMacOS
+    ? [
+        {
+          ...navigationItems.rules,
+          icon: [<ForkRightOutlinedIcon key="mui" />, <RulesSvg key="svg" />],
+          Component: RulesPage,
+        },
+      ]
+    : []),
   {
     ...navigationItems.logs,
     icon: [<SubjectOutlinedIcon key="mui" />, <LogsSvg key="svg" />],
     Component: LogsPage,
   },
-  {
-    ...navigationItems.unlock,
-    icon: [<LockOpenOutlinedIcon key="mui" />, <UnlockSvg key="svg" />],
-    Component: UnlockPage,
-  },
+  ...(!isMacOS
+    ? [
+        {
+          ...navigationItems.unlock,
+          icon: [<LockOpenOutlinedIcon key="mui" />, <UnlockSvg key="svg" />],
+          Component: UnlockPage,
+        },
+      ]
+    : []),
   {
     ...navigationItems.settings,
     icon: [<SettingsOutlinedIcon key="mui" />, <SettingsSvg key="svg" />],

@@ -91,6 +91,8 @@ async fn resolve_setup() {
         init_auto_backup(),
     );
 
+    crate::core::app_proxy::sync_on_startup().await;
+
     Handle::refresh_clash();
     refresh_tray_menu().await;
     resolve_done();

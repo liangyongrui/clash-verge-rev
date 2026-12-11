@@ -18,6 +18,8 @@ import type {
 } from './bindings'
 
 export type {
+  AppProxyStatus,
+  InstalledAppInfo,
   RunningMode,
   RunStateView_Serialize as RunState,
   FailedOperation,
@@ -502,4 +504,16 @@ export async function checkMediaUnlock(onComplete: Channel<UnlockItem>) {
 
 export async function checkMediaUnlockItem(name: string) {
   return commands.checkMediaUnlockItem(name)
+}
+
+export async function getAppProxyStatus() {
+  return commands.getAppProxyStatus()
+}
+
+export async function listInstalledApps() {
+  return commands.listInstalledApps()
+}
+
+export async function syncAppProxy() {
+  return commands.syncAppProxy()
 }

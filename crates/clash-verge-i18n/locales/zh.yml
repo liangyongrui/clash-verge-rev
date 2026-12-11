@@ -67,6 +67,7 @@ tray:
   proxies: 代理
   systemProxy: 系统代理
   tunMode: TUN 模式
+  appProxy: 应用代理（无 TUN）
   closeAllConnections: 关闭所有连接
   lightweightMode: 轻量模式
   copyEnv: 复制环境变量
@@ -84,4 +85,5 @@ tray:
   tooltip:
     systemProxy: 系统代理
     tun: TUN
+    appProxy: 应用代理
     profile: 订阅

@@ -67,6 +67,21 @@ pub struct IVerge {
 
     pub enable_tun_mode: Option<bool>,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enable_app_proxy_mode: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_proxy_apps: Option<Vec<String>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_proxy_group: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_proxy_direct_cn: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_proxy_bypass_domains: Option<Vec<String>>,
+
     pub enable_auto_launch: Option<bool>,
 
     pub enable_silent_start: Option<bool>,
@@ -426,6 +441,11 @@ impl IVerge {
         patch_opt_field!(self, patch, tun_tray_icon);
 
         patch_opt_field!(self, patch, enable_tun_mode);
+        patch_opt_field!(self, patch, enable_app_proxy_mode);
+        patch_opt_field!(self, patch, app_proxy_apps);
+        patch_opt_field!(self, patch, app_proxy_group);
+        patch_opt_field!(self, patch, app_proxy_direct_cn);
+        patch_opt_field!(self, patch, app_proxy_bypass_domains);
         patch_opt_field!(self, patch, enable_auto_launch);
         patch_opt_field!(self, patch, enable_silent_start);
         patch_opt_field!(self, patch, enable_hover_jump_navigator);

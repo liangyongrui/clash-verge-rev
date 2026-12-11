@@ -24,20 +24,67 @@
       },
       "title": "Home Settings"
     },
-    "title": "Home"
+    "title": "Home",
+    "modeSwitch": {
+      "traditional": "Classic",
+      "appProxy": "App Proxy"
+    }
   },
   "components": {
+    "appProxyHome": {
+      "controlTitle": "App Proxy (TUN-less)",
+      "appsTitle": "Proxied Apps ({{count}})",
+      "statusRunning": "Running · {{count}} active · Others direct",
+      "statusRunningSimple": "Running · TUN-less · Others direct",
+      "statusDegraded": "Proxy degraded, retrying...",
+      "statusStopped": "Disabled · Toggle switch to enable",
+      "statusSyncing": "Syncing with Tunless...",
+      "outboundNode": "Outbound Node",
+      "outboundGroup": "Group",
+      "noNodes": "No available nodes",
+      "searchPlaceholder": "Search installed apps (e.g. Antigravity, Gemini) or type a path and press Enter",
+      "browseApps": "Browse Apps",
+      "emptyHint": "No apps added yet. Search or browse above to add apps — only listed apps are proxied, everything else stays 100% direct without TUN.",
+      "addedNotice": "Added {{name}}",
+      "removedNotice": "Removed {{name}}",
+      "autoDisabledEmpty": "App list is now empty; App Proxy mode has been turned off",
+      "bypassTitle": "Direct Bypass Rules",
+      "directCnLabel": "Direct CN Sites & IPs",
+      "directCnTooltip": "When enabled, Chinese websites (geosite:cn) and CN IPs inside proxied apps connect directly using domestic DNS instead of going through the proxy node",
+      "directCnEnabledNotice": "Enabled direct routing for CN sites & IPs",
+      "directCnDisabledNotice": "Disabled direct CN routing (proxied apps route all non-whitelisted traffic through proxy)",
+      "bypassHint": "Domains or CIDRs below always connect directly inside proxied apps and keep local/corporate DNS resolution (e.g. corp.example.com, 100.64.0.0/10).",
+      "bypassPlaceholder": "Enter bypass domain or CIDR (e.g. corp.example.com, example.cn; separate with comma/space and press Enter)",
+      "bypassEmptyHint": "No custom bypass domains yet. CN sites already bypass automatically when 'Direct CN Sites & IPs' is on; add corporate intranet domains here.",
+      "bypassAddedNotice": "Added direct bypass {{name}}",
+      "bypassRemovedNotice": "Removed direct bypass {{name}}",
+      "bypassInvalidNotice": "Enter a valid domain, IP, or CIDR range (e.g. corp.example.com)",
+      "testDelay": "Test node latency",
+      "domainStatsTitle": "Top Domains by Traffic ({{count}})",
+      "viewAllDomains": "View All",
+      "domainStatsEmpty": "No domain traffic recorded yet. Per-domain upload/download and proxy/direct stats will appear automatically.",
+      "tunFallbackLabel": "Global TUN (Fallback)",
+      "tunFallbackTooltip": "System-wide TUN virtual adapter (mutually exclusive with TUN-less App Proxy). Turn on as an emergency fallback using the same outbound node.",
+      "tunFallbackRunning": "Global TUN fallback active · {{mode}} mode",
+      "tunModeGlobal": "Global",
+      "tunModeRule": "Rule",
+      "tunEnabledNotice": "Global TUN fallback enabled (App Proxy turned off)",
+      "tunDisabledNotice": "Global TUN disabled"
+    },
     "proxyTun": {
       "status": {
         "systemProxyEnabled": "System Proxy Enabled",
         "systemProxyDisabled": "System Proxy Disabled",
         "tunModeServiceRequired": "TUN Mode Service Required",
         "tunModeEnabled": "TUN Mode Enabled",
-        "tunModeDisabled": "TUN Mode Disabled"
+        "tunModeDisabled": "TUN Mode Disabled",
+        "appProxyEnabled": "App Proxy Enabled (TUN-less): proxying {{count}} app(s), all others direct",
+        "appProxyDisabled": "App Proxy Disabled: proxy only selected apps without TUN"
       },
       "tooltips": {
         "systemProxy": "System Proxy Info",
-        "tunMode": "TUN Mode Intercept Info"
+        "tunMode": "TUN Mode Intercept Info",
+        "appProxy": "TUN-less per-app proxy powered by Tunless. Only added apps go through Clash; everything else stays direct."
       }
     },
     "clashInfo": {

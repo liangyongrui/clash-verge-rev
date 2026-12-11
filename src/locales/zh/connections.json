@@ -24,12 +24,35 @@
     "actions": {
       "active": "活跃",
       "closed": "已关闭",
+      "domains": "域名统计",
       "closeConnection": "关闭连接"
     },
     "columnManager": {
       "title": "列设置",
       "dragHandle": "拖拽控件"
     }
+  },
+  "domainStats": {
+    "summaryDomains": "{{count}} 个域名",
+    "proxyTotal": "代理总计",
+    "directTotal": "直连总计",
+    "since": "统计自 {{time}}",
+    "filterAll": "全部走法",
+    "filterProxy": "仅代理",
+    "filterDirect": "仅直连",
+    "sortTotal": "按总流量",
+    "sortDownload": "按下载",
+    "sortUpload": "按上传",
+    "sortConnections": "按连接数",
+    "sortRecent": "按最近活跃",
+    "reset": "清空统计",
+    "empty": "暂无域名流量记录，开启应用代理后将自动累计统计",
+    "routeProxy": "代理",
+    "routeDirect": "直连",
+    "routeMixed": "混合",
+    "connCount": "{{count}} 次",
+    "addBypass": "直连豁免",
+    "bypassed": "已豁免"
   },
   "ruleDialog": {
     "title": "添加规则…",

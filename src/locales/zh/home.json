@@ -24,20 +24,67 @@
       },
       "title": "首页设置"
     },
-    "title": "首页"
+    "title": "首页",
+    "modeSwitch": {
+      "traditional": "传统模式",
+      "appProxy": "应用代理"
+    }
   },
   "components": {
+    "appProxyHome": {
+      "controlTitle": "应用代理（无 TUN）",
+      "appsTitle": "代理应用（{{count}}）",
+      "statusRunning": "运行中 · {{count}} 条活跃连接 · 其余直连",
+      "statusRunningSimple": "运行中 · 无 TUN · 其余应用直连",
+      "statusDegraded": "代理连接异常，正在重试...",
+      "statusStopped": "未开启 · 点击右上角开关启用",
+      "statusSyncing": "正在同步配置到 Tunless...",
+      "outboundNode": "出口节点",
+      "outboundGroup": "代理组",
+      "noNodes": "暂无可用节点",
+      "searchPlaceholder": "搜索本机应用快速添加（如 Antigravity、Gemini），或输入路径回车",
+      "browseApps": "浏览选择 App",
+      "emptyHint": "尚未添加应用。上方搜索或浏览添加后，仅列表中的应用走代理，其余所有软件 100% 原生直连（无 TUN）。",
+      "addedNotice": "已添加 {{name}}",
+      "removedNotice": "已移除 {{name}}",
+      "autoDisabledEmpty": "代理应用列表已清空，应用代理模式已自动关闭",
+      "bypassTitle": "直连分流（豁免代理）",
+      "directCnLabel": "国内网站 / IP 直连",
+      "directCnTooltip": "开启后，被代理应用内访问国内网站（geosite:cn）和国内 IP（GEOIP,CN）将自动直连并使用国内 DNS，不再绕道代理节点",
+      "directCnEnabledNotice": "已开启国内网站 / IP 自动直连",
+      "directCnDisabledNotice": "已关闭国内直连（代理应用将按全部走代理处理）",
+      "bypassHint": "以下域名或网段在代理应用内强制直连，且保留本机 / 公司 DNS 解析（如公司内网 corp.kuaishou.com、网段 100.64.0.0/10）。",
+      "bypassPlaceholder": "输入豁免域名或网段，如 corp.kuaishou.com、kuaishou.com（支持逗号/空格批量添加，回车生效）",
+      "bypassEmptyHint": "暂未添加自定义直连域名。开启右上角「国内网站 / IP 直连」后国内网站已自动直连；公司内网域名请在此处添加。",
+      "bypassAddedNotice": "已添加直连规则 {{name}}",
+      "bypassRemovedNotice": "已移除直连规则 {{name}}",
+      "bypassInvalidNotice": "请输入有效的域名、IP 或 CIDR 网段（例如 corp.kuaishou.com）",
+      "testDelay": "测试当前组节点延迟",
+      "domainStatsTitle": "域名流量排行（{{count}}）",
+      "viewAllDomains": "查看全部",
+      "domainStatsEmpty": "暂无域名流量记录，开启应用代理后将自动按域名统计流量与代理/直连分布",
+      "tunFallbackLabel": "全局 TUN（应急兜底）",
+      "tunFallbackTooltip": "通过虚拟网卡接管全机流量（与无 TUN 应用代理互斥）。当某个应用在应用代理下连不上时，可一键开启全局 TUN 兜底，默认复用当前出口节点",
+      "tunFallbackRunning": "全局 TUN 兜底运行中 · {{mode}}模式",
+      "tunModeGlobal": "全局",
+      "tunModeRule": "规则",
+      "tunEnabledNotice": "已开启全局 TUN 兜底（应用代理已自动关闭）",
+      "tunDisabledNotice": "已关闭全局 TUN"
+    },
     "proxyTun": {
       "status": {
         "systemProxyEnabled": "系统代理已启用，您的应用将通过代理访问网络",
         "systemProxyDisabled": "系统代理已关闭，建议大多数用户打开此选项",
         "tunModeServiceRequired": "TUN 模式需要服务模式，请先安装服务",
         "tunModeEnabled": "TUN 模式已启用，应用将通过虚拟网卡访问网络",
-        "tunModeDisabled": "TUN 模式已关闭，适用于特殊应用"
+        "tunModeDisabled": "TUN 模式已关闭，适用于特殊应用",
+        "appProxyEnabled": "应用代理已启用（无 TUN），仅代理 {{count}} 个指定应用，其余全部直连",
+        "appProxyDisabled": "应用代理已关闭，启用后将无 TUN 仅代理指定应用"
       },
       "tooltips": {
         "systemProxy": "修改操作系统的代理设置，如果开启失败，可手动修改操作系统的代理设置",
-        "tunMode": "TUN 模式可以接管所有应用流量，适用于特殊不遵循系统代理设置的应用"
+        "tunMode": "TUN 模式可以接管所有应用流量，适用于特殊不遵循系统代理设置的应用",
+        "appProxy": "无 TUN 模式：基于 Tunless 系统扩展，只代理你添加的指定 App，其他软件完全不经过代理与虚拟网卡"
       }
     },
     "clashInfo": {

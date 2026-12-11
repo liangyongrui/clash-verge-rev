@@ -78,6 +78,8 @@ pub async fn toggle_tun_mode(not_save_file: Option<bool>) -> bool {
     match super::patch_verge(
         &IVerge {
             enable_tun_mode: Some(enable),
+            enable_app_proxy_mode: enable.then_some(false),
+            enable_system_proxy: enable.then_some(false),
             ..IVerge::default()
         },
         not_save_file.unwrap_or(false),
@@ -91,6 +93,47 @@ pub async fn toggle_tun_mode(not_save_file: Option<bool>) -> bool {
         }
         Err(err) => {
             logging!(error, Type::ProxyMode, "toggle tun mode failed: {err:#}");
+            current
+        }
+    }
+}
+
+pub async fn toggle_app_proxy_mode() -> bool {
+    let verge = Config::verge().await.latest_arc();
+    let current = verge.enable_app_proxy_mode.unwrap_or(false);
+    let has_apps = verge
+        .app_proxy_apps
+        .as_deref()
+        .is_some_and(|list| !crate::core::app_proxy::normalize_app_entries(list).is_empty());
+    drop(verge);
+
+    let enable = !current;
+    if enable && !has_apps {
+        WindowManager::show_main_window().await;
+        return false;
+    }
+
+    match super::patch_verge(
+        &IVerge {
+            enable_app_proxy_mode: Some(enable),
+            enable_system_proxy: Some(false),
+            enable_tun_mode: Some(false),
+            ..IVerge::default()
+        },
+        false,
+    )
+    .await
+    {
+        Ok(_) => {
+            announce(Refresh::Verge);
+            Config::verge()
+                .await
+                .latest_arc()
+                .enable_app_proxy_mode
+                .unwrap_or(false)
+        }
+        Err(err) => {
+            logging!(error, Type::ProxyMode, "toggle app proxy mode failed: {err:#}");
             current
         }
     }

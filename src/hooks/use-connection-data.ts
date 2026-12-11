@@ -1,5 +1,7 @@
-import { useCallback, useMemo, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
 import { MihomoWebSocket } from 'tauri-plugin-mihomo-api'
+
+import { ingestConnectionsSnapshot } from '@/services/domain-traffic'
 
 const MAX_CLOSED_CONNS_NUM = 500
 const CONNECTION_UPDATE_THROTTLE_MS = 500
@@ -57,6 +59,7 @@ const sameMetadata = (left: ConnectionMetadata, right: ConnectionMetadata) =>
   metadataValue(left.network) === metadataValue(right.network) &&
   metadataValue(left.type) === metadataValue(right.type) &&
   metadataValue(left.host) === metadataValue(right.host) &&
+  metadataValue(left.sniffHost) === metadataValue(right.sniffHost) &&
   metadataValue(left.sourceIP) === metadataValue(right.sourceIP) &&
   metadataValue(left.sourcePort) === metadataValue(right.sourcePort) &&
   metadataValue(left.destinationPort) ===
@@ -71,19 +74,26 @@ const normalizeMetadata = (
   metadata: ConnectionMetadata,
   previous?: ConnectionMetadata,
 ): ConnectionMetadata => {
-  if (previous && sameMetadata(previous, metadata)) return previous
+  const effectiveHost = metadata.host || metadata.sniffHost || ''
+  const nextMeta =
+    effectiveHost === metadata.host
+      ? metadata
+      : { ...metadata, host: effectiveHost }
+
+  if (previous && sameMetadata(previous, nextMeta)) return previous
 
   return {
-    network: metadata.network || '',
-    type: metadata.type || '',
-    host: metadata.host || '',
-    sourceIP: metadata.sourceIP || '',
-    sourcePort: metadata.sourcePort || '',
-    destinationPort: metadata.destinationPort || '',
-    destinationIP: metadata.destinationIP || '',
-    remoteDestination: metadata.remoteDestination || '',
-    process: metadata.process || '',
-    processPath: metadata.processPath || '',
+    network: nextMeta.network || '',
+    type: nextMeta.type || '',
+    host: effectiveHost,
+    sniffHost: nextMeta.sniffHost || '',
+    sourceIP: nextMeta.sourceIP || '',
+    sourcePort: nextMeta.sourcePort || '',
+    destinationPort: nextMeta.destinationPort || '',
+    destinationIP: nextMeta.destinationIP || '',
+    remoteDestination: nextMeta.remoteDestination || '',
+    process: nextMeta.process || '',
+    processPath: nextMeta.processPath || '',
   }
 }
 
@@ -250,6 +260,8 @@ const flushPendingMessage = () => {
   }
 
   lastFlushAt = Date.now()
+
+  ingestConnectionsSnapshot(payload.connections ?? [])
 
   const nextData = mergeConnectionSnapshot(payload, connectionData)
   if (nextData === connectionData) return
@@ -461,6 +473,13 @@ export const useConnectionData = (options?: { enabled?: boolean }) => {
     response,
     clearClosedConnections,
   }
+}
+
+export const useBackgroundConnectionTracker = () => {
+  useEffect(() => {
+    const noop = () => {}
+    return subscribeConnectionData(noop)
+  }, [])
 }
 
 export const useConnectionSummaryData = (options?: { enabled?: boolean }) => {

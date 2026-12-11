@@ -67,6 +67,7 @@ tray:
   proxies: Proxies
   systemProxy: System Proxy
   tunMode: TUN Mode
+  appProxy: App Proxy (TUN-less)
   closeAllConnections: Close All Connections
   lightweightMode: Lightweight Mode
   copyEnv: Copy Environment Variables
@@ -84,4 +85,5 @@ tray:
   tooltip:
     systemProxy: System Proxy
     tun: TUN
+    appProxy: App Proxy
     profile: Profile

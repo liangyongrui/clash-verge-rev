@@ -9,6 +9,7 @@ export interface TranslationResources {
           active: string
           closeConnection: string
           closed: string
+          domains: string
         }
         columnManager: {
           dragHandle: string
@@ -32,6 +33,28 @@ export interface TranslationResources {
           downloadSpeed: string
           uploadSpeed: string
         }
+      }
+      domainStats: {
+        addBypass: string
+        bypassed: string
+        connCount: string
+        directTotal: string
+        empty: string
+        filterAll: string
+        filterDirect: string
+        filterProxy: string
+        proxyTotal: string
+        reset: string
+        routeDirect: string
+        routeMixed: string
+        routeProxy: string
+        since: string
+        sortConnections: string
+        sortDownload: string
+        sortRecent: string
+        sortTotal: string
+        sortUpload: string
+        summaryDomains: string
       }
       page: {
         title: string
@@ -75,6 +98,46 @@ export interface TranslationResources {
     }
     home: {
       components: {
+        appProxyHome: {
+          addedNotice: string
+          appsTitle: string
+          autoDisabledEmpty: string
+          browseApps: string
+          bypassAddedNotice: string
+          bypassEmptyHint: string
+          bypassHint: string
+          bypassInvalidNotice: string
+          bypassPlaceholder: string
+          bypassRemovedNotice: string
+          bypassTitle: string
+          controlTitle: string
+          directCnDisabledNotice: string
+          directCnEnabledNotice: string
+          directCnLabel: string
+          directCnTooltip: string
+          domainStatsEmpty: string
+          domainStatsTitle: string
+          emptyHint: string
+          noNodes: string
+          outboundGroup: string
+          outboundNode: string
+          removedNotice: string
+          searchPlaceholder: string
+          statusDegraded: string
+          statusRunning: string
+          statusRunningSimple: string
+          statusStopped: string
+          statusSyncing: string
+          testDelay: string
+          tunDisabledNotice: string
+          tunEnabledNotice: string
+          tunFallbackLabel: string
+          tunFallbackRunning: string
+          tunFallbackTooltip: string
+          tunModeGlobal: string
+          tunModeRule: string
+          viewAllDomains: string
+        }
         clashInfo: {
           fields: {
             coreVersion: string
@@ -148,6 +211,8 @@ export interface TranslationResources {
         }
         proxyTun: {
           status: {
+            appProxyDisabled: string
+            appProxyEnabled: string
             systemProxyDisabled: string
             systemProxyEnabled: string
             tunModeDisabled: string
@@ -155,6 +220,7 @@ export interface TranslationResources {
             tunModeServiceRequired: string
           }
           tooltips: {
+            appProxy: string
             systemProxy: string
             tunMode: string
           }
@@ -209,6 +275,10 @@ export interface TranslationResources {
           networkSettings: string
           proxyMode: string
           trafficStats: string
+        }
+        modeSwitch: {
+          appProxy: string
+          traditional: string
         }
         settings: {
           cards: {
@@ -904,6 +974,44 @@ export interface TranslationResources {
         }
       }
       modals: {
+        appProxy: {
+          actions: {
+            add: string
+            browse: string
+            pickApp: string
+            refresh: string
+            saveAndEnable: string
+            saveOnly: string
+          }
+          description: string
+          fields: {
+            addApp: string
+            addBypass: string
+            autoProxyGroup: string
+            bypassDomains: string
+            directCn: string
+            proxyGroup: string
+            selectedApps: string
+          }
+          messages: {
+            applied: string
+            emptyApps: string
+            emptyListHint: string
+            tunlessMissing: string
+          }
+          placeholders: {
+            addApp: string
+            addBypass: string
+          }
+          status: {
+            checking: string
+            detail: string
+            notInstalled: string
+            running: string
+            stopped: string
+          }
+          title: string
+        }
         backup: {
           actions: {
             backup: string
@@ -1409,6 +1517,7 @@ export interface TranslationResources {
             uninstallService: string
           }
           fields: {
+            appProxy: string
             systemProxy: string
             tunMode: string
           }
@@ -1418,6 +1527,7 @@ export interface TranslationResources {
             installedProxyRestored: string
           }
           tooltips: {
+            appProxy: string
             systemProxy: string
             tunMode: string
             tunUnavailable: string
@@ -1436,6 +1546,7 @@ export interface TranslationResources {
           }
           title: string
           toggles: {
+            appProxy: string
             systemProxy: string
             tunMode: string
           }
