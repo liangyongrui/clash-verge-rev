@@ -194,6 +194,7 @@
         },
         "notifications": {
           "latestVersion": "当前已是最新版本",
+          "updateDisabled": "当前为应用代理定制版，已关闭自动更新",
           "versionCopied": "Verge 版本已复制到剪贴板"
         },
         "fields": {
@@ -463,6 +464,7 @@
         "defaultLatencyTimeout": "测试超时时间"
       },
       "tooltips": {
+        "autoCheckUpdateDisabled": "当前为应用代理定制版，已禁用官方自动更新以防止覆盖定制功能",
         "autoCloseConnections": "当代理组选中节点或代理模式变动时，关闭已建立的连接",
         "autoSwitchSelectorGroup": "规则模式下，在规则流量未经过的代理组中选择节点时，将首个包含该组的 select 代理组切换到该组",
         "enableBuiltinEnhanced": "配置文件的兼容性处理",

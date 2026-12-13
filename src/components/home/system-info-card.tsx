@@ -23,6 +23,7 @@ import { useVerge } from '@/hooks/use-verge'
 import { getSystemInfo } from '@/services/cmds'
 import { showNotice } from '@/services/notice-service'
 import { useQuery } from '@/services/query-client'
+import { AUTO_UPDATE_DISABLED } from '@/services/update'
 import { version as appVersion } from '@root/package.json'
 
 import { EnhancedCard } from './enhanced-card'
@@ -47,7 +48,9 @@ export const SystemInfoCard = () => {
     useSystemState()
   const { installServiceAndRestartCore } = useServiceInstaller()
 
-  const { checkUpdate: triggerCheckUpdate, lastCheckUpdate } = useUpdate(true)
+  const { checkUpdate: triggerCheckUpdate, lastCheckUpdate } = useUpdate(
+    !AUTO_UPDATE_DISABLED,
+  )
 
   const { data: osInfo = '' } = useQuery({
     queryKey: ['getSystemInfo'],
@@ -55,12 +58,17 @@ export const SystemInfoCard = () => {
   })
 
   const lastCheckUpdateText = useMemo(
-    () => (lastCheckUpdate ? new Date(lastCheckUpdate).toLocaleString() : '-'),
-    [lastCheckUpdate],
+    () =>
+      AUTO_UPDATE_DISABLED
+        ? t('shared.statuses.disabled')
+        : lastCheckUpdate
+          ? new Date(lastCheckUpdate).toLocaleString()
+          : '-',
+    [lastCheckUpdate, t],
   )
 
   useEffect(() => {
-    if (!verge?.auto_check_update) return
+    if (AUTO_UPDATE_DISABLED || !verge?.auto_check_update) return
     if (readLastCheckTime() !== null) return
 
     updateLastCheckTime()
@@ -91,6 +99,12 @@ export const SystemInfoCard = () => {
   }, [isSidecarMode, installServiceAndRestartCore, mutateSystemState])
 
   const onCheckUpdate = useLockFn(async () => {
+    if (AUTO_UPDATE_DISABLED) {
+      showNotice.info(
+        'settings.components.verge.advanced.notifications.updateDisabled',
+      )
+      return
+    }
     try {
       const result = await triggerCheckUpdate()
       const info = result.data

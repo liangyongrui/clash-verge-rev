@@ -15,7 +15,10 @@ import {
 } from '@/services/cmds'
 import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
-import { checkForUpdate as checkUpdate } from '@/services/update'
+import {
+  AUTO_UPDATE_DISABLED,
+  checkForUpdate as checkUpdate,
+} from '@/services/update'
 import { version } from '@root/package.json'
 
 import { BackupViewer } from './mods/backup-viewer'
@@ -45,6 +48,12 @@ const SettingVergeAdvanced = ({ onError: _ }: Props) => {
   const liteModeRef = useRef<DialogRef>(null)
 
   const onCheckUpdate = async () => {
+    if (AUTO_UPDATE_DISABLED) {
+      showNotice.info(
+        'settings.components.verge.advanced.notifications.updateDisabled',
+      )
+      return
+    }
     try {
       const info = await checkUpdate()
       updateLastCheckTime()
@@ -133,9 +142,29 @@ const SettingVergeAdvanced = ({ onError: _ }: Props) => {
 
       <SettingItem
         data-setting-target="settings.components.verge.advanced.fields.checkUpdates"
-        onClick={onCheckUpdate}
+        onClick={AUTO_UPDATE_DISABLED ? undefined : onCheckUpdate}
         label={t('settings.components.verge.advanced.fields.checkUpdates')}
-      />
+        extra={
+          AUTO_UPDATE_DISABLED ? (
+            <TooltipIcon
+              title={t(
+                'settings.components.verge.advanced.notifications.updateDisabled',
+              )}
+              sx={{ opacity: '0.7' }}
+            />
+          ) : undefined
+        }
+      >
+        {AUTO_UPDATE_DISABLED ? (
+          <Typography
+            variant="body2"
+            color="text.secondary"
+            sx={{ py: '7px', pr: 1 }}
+          >
+            {t('shared.statuses.disabled')}
+          </Typography>
+        ) : undefined}
+      </SettingItem>
 
       <SettingItem
         data-setting-target="settings.components.verge.advanced.fields.openDevTools"

@@ -48,6 +48,9 @@ mod app_init {
             .plugin(
                 tauri_plugin_updater::Builder::new()
                     .default_version_comparator(|current, release| {
+                        if core::SilentUpdater::is_auto_update_disabled() {
+                            return false;
+                        }
                         release.version > current
                             || core::updater::is_build_to_stable(&current.to_string(), &release.version.to_string())
                     })

@@ -14,6 +14,7 @@ import { useTranslation } from 'react-i18next'
 import { BaseDialog, DialogRef, Switch, TooltipIcon } from '@/components/base'
 import { useVerge } from '@/hooks/use-verge'
 import { showNotice } from '@/services/notice-service'
+import { AUTO_UPDATE_DISABLED } from '@/services/update'
 
 import { useSettingDialog } from '../settings-search-context'
 
@@ -37,7 +38,9 @@ const buildInitialValues = (verge?: IVergeConfig | null) => ({
   appLogMaxCount: verge?.app_log_max_count ?? 8,
   autoCloseConnection: verge?.auto_close_connection ?? true,
   autoSwitchSelectorGroup: verge?.auto_switch_selector_group ?? true,
-  autoCheckUpdate: verge?.auto_check_update ?? true,
+  autoCheckUpdate: AUTO_UPDATE_DISABLED
+    ? false
+    : (verge?.auto_check_update ?? false),
   enableBuiltinEnhanced: verge?.enable_builtin_enhanced ?? true,
   proxyLayoutColumn: verge?.proxy_layout_column || 6,
   enableAutoDelayDetection: verge?.enable_auto_delay_detection ?? false,
@@ -105,7 +108,9 @@ export const MiscViewer = forwardRef<DialogRef>((props, ref) => {
         app_log_max_count: values.appLogMaxCount,
         auto_close_connection: values.autoCloseConnection,
         auto_switch_selector_group: values.autoSwitchSelectorGroup,
-        auto_check_update: values.autoCheckUpdate,
+        auto_check_update: AUTO_UPDATE_DISABLED
+          ? false
+          : values.autoCheckUpdate,
         enable_builtin_enhanced: values.enableBuiltinEnhanced,
         proxy_layout_column: values.proxyLayoutColumn,
         enable_auto_delay_detection: values.enableAutoDelayDetection,
@@ -280,13 +285,22 @@ export const MiscViewer = forwardRef<DialogRef>((props, ref) => {
         >
           <ListItemText
             primary={t('settings.modals.misc.fields.autoCheckUpdate')}
+            sx={AUTO_UPDATE_DISABLED ? { maxWidth: 'fit-content' } : undefined}
           />
+          {AUTO_UPDATE_DISABLED && (
+            <TooltipIcon
+              title={t('settings.modals.misc.tooltips.autoCheckUpdateDisabled')}
+              sx={{ opacity: '0.7' }}
+            />
+          )}
           <Switch
             edge="end"
-            checked={values.autoCheckUpdate}
+            disabled={AUTO_UPDATE_DISABLED}
+            checked={AUTO_UPDATE_DISABLED ? false : values.autoCheckUpdate}
             onChange={(_, c) =>
               setValues((v) => ({ ...v, autoCheckUpdate: c }))
             }
+            sx={AUTO_UPDATE_DISABLED ? { marginLeft: 'auto' } : undefined}
           />
         </ListItem>
 

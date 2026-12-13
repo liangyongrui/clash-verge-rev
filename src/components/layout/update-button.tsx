@@ -3,6 +3,7 @@ import { useRef } from 'react'
 
 import { DialogRef } from '@/components/base'
 import { useUpdate } from '@/hooks/use-update'
+import { AUTO_UPDATE_DISABLED } from '@/services/update'
 
 import { UpdateViewer } from '../setting/mods/update-viewer'
 
@@ -14,9 +15,9 @@ export const UpdateButton = (props: Props) => {
   const { className } = props
   const viewerRef = useRef<DialogRef>(null)
 
-  const { updateInfo } = useUpdate()
+  const { updateInfo } = useUpdate(!AUTO_UPDATE_DISABLED)
 
-  if (!updateInfo?.available) return null
+  if (AUTO_UPDATE_DISABLED || !updateInfo?.available) return null
 
   return (
     <>

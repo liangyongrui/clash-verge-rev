@@ -28,6 +28,10 @@ pub enum InstallUpdateOutcome {
 singleton!(SilentUpdater, SILENT_UPDATER);
 
 impl SilentUpdater {
+    pub const fn is_auto_update_disabled() -> bool {
+        true
+    }
+
     const fn new() -> Self {
         Self {
             manual_cancel: Mutex::new(None),
@@ -297,6 +301,14 @@ impl SilentUpdater {
         version: &str,
         on_event: impl Fn(DownloadEvent) + Sync,
     ) -> Result<InstallUpdateOutcome> {
+        if Self::is_auto_update_disabled() {
+            logging!(
+                info,
+                Type::System,
+                "Update install skipped: auto-update is disabled in this custom build"
+            );
+            return Err(anyhow::anyhow!("Auto-update is disabled in this custom build"));
+        }
         let cancel = CancellationToken::new();
         {
             let mut slot = self.manual_cancel.lock();
@@ -363,6 +375,15 @@ impl SilentUpdater {
 
 impl SilentUpdater {
     async fn check_and_download(&self, app_handle: &tauri::AppHandle) -> Result<()> {
+        if Self::is_auto_update_disabled() {
+            logging!(
+                debug,
+                Type::System,
+                "Silent update skipped: auto-update is disabled in this custom build"
+            );
+            Self::delete_cache().await;
+            return Ok(());
+        }
         // Registered before reading the switch, so `discard_pending` either cancels it or ran first.
         let cancel = CancellationToken::new();
         *self.background_cancel.lock() = Some(cancel.clone());
@@ -439,6 +460,15 @@ impl SilentUpdater {
     }
 
     pub async fn start_background_check(&self, app_handle: tauri::AppHandle) {
+        if Self::is_auto_update_disabled() {
+            logging!(
+                info,
+                Type::System,
+                "Silent updater disabled in custom build; clearing any cached update"
+            );
+            self.discard_pending().await;
+            return;
+        }
         // Permanent watcher: daily update cycles for the lifetime of the app.
         logging!(info, Type::System, "Silent updater: background task started");
 
@@ -456,7 +486,7 @@ impl SilentUpdater {
 
 #[cfg(test)]
 mod tests {
-    use super::is_build_to_stable;
+    use super::{SilentUpdater, is_build_to_stable};
 
     #[test]
     fn is_build_to_stable_matches_build_metadata_to_the_same_base() {
@@ -464,5 +494,10 @@ mod tests {
         assert!(!is_build_to_stable("2.4.3+5", "2.4.4"));
         assert!(!is_build_to_stable("2.4.3", "2.4.3"));
         assert!(!is_build_to_stable("2.4.3-beta+5", "2.4.3"));
+    }
+
+    #[test]
+    fn auto_update_is_disabled_in_custom_build() {
+        assert!(SilentUpdater::is_auto_update_disabled());
     }
 }

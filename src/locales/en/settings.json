@@ -194,6 +194,7 @@
         },
         "notifications": {
           "latestVersion": "Currently on the Latest Version",
+          "updateDisabled": "Auto-update is disabled in this custom App Proxy build",
           "versionCopied": "Version copied to clipboard"
         },
         "fields": {
@@ -463,6 +464,7 @@
         "defaultLatencyTimeout": "Default Latency Timeout"
       },
       "tooltips": {
+        "autoCheckUpdateDisabled": "Official auto-update is disabled in this custom build to prevent overwriting App Proxy features",
         "autoCloseConnections": "Terminate established connections when the proxy group selection or proxy mode changes",
         "autoSwitchSelectorGroup": "In rule mode, selecting a node in a group that rule traffic does not reach also switches the first select group containing it to that group",
         "enableBuiltinEnhanced": "Compatibility handling for the configuration file",

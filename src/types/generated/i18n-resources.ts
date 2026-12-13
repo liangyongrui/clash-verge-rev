@@ -821,6 +821,7 @@ export interface TranslationResources {
             }
             notifications: {
               latestVersion: string
+              updateDisabled: string
               versionCopied: string
             }
             title: string
@@ -1287,6 +1288,7 @@ export interface TranslationResources {
           }
           title: string
           tooltips: {
+            autoCheckUpdateDisabled: string
             autoCloseConnections: string
             autoDelayDetection: string
             autoSwitchSelectorGroup: string
