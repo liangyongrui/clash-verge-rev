@@ -874,7 +874,7 @@ proxy-groups:
         let config: serde_yaml_ng::Mapping =
             serde_yaml_ng::from_str(config_str).expect("Failed to parse test yaml");
         let bypass = vec![
-            "corp.kuaishou.com".to_owned(),
+            "corp.example.com".to_owned(),
             "10.88.0.0/16".to_owned(),
             "2001:db8::/32".to_owned(),
         ];
@@ -886,7 +886,7 @@ proxy-groups:
             .and_then(Value::as_mapping)
             .expect("app nameserver-policy mapping");
         assert_eq!(
-            app_policy.get("+.corp.kuaishou.com").and_then(Value::as_str),
+            app_policy.get("+.corp.example.com").and_then(Value::as_str),
             Some("system")
         );
         let cn_ns: Vec<&str> = app_policy
@@ -908,7 +908,7 @@ proxy-groups:
 
         let bypass_domain_idx = rules
             .iter()
-            .position(|r| *r == "DOMAIN-SUFFIX,corp.kuaishou.com,DIRECT")
+            .position(|r| *r == "DOMAIN-SUFFIX,corp.example.com,DIRECT")
             .expect("custom bypass domain rule");
         let bypass_v4_idx = rules
             .iter()

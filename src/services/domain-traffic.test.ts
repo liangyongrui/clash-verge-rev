@@ -56,7 +56,7 @@ describe('domain-traffic', () => {
       download: 200,
       chains: ['DIRECT'],
       rule: 'DomainSuffix',
-      metadata: { host: '', sniffHost: 'docs.corp.kuaishou.com' },
+      metadata: { host: '', sniffHost: 'docs.corp.example.com' },
     })
     const connPass = makeConn('c-pass', {
       upload: 10,
@@ -130,7 +130,7 @@ describe('domain-traffic', () => {
       isIp: false,
     })
 
-    const ks = snap.entries.find((e) => e.domain === 'docs.corp.kuaishou.com')
+    const ks = snap.entries.find((e) => e.domain === 'docs.corp.example.com')
     expect(ks).toMatchObject({
       upload: 50,
       download: 200,
@@ -244,12 +244,12 @@ describe('domain-traffic', () => {
 
   test('matches bypass domains cleanly across wildcards, subdomains, and IP/CIDRs', () => {
     expect(
-      isDomainCoveredByBypass('docs.corp.kuaishou.com', ['kuaishou.com']),
+      isDomainCoveredByBypass('docs.corp.example.com', ['example.com']),
     ).toBe(true)
-    expect(isDomainCoveredByBypass('kuaishou.com.', ['*.kuaishou.com'])).toBe(
+    expect(isDomainCoveredByBypass('example.com.', ['*.example.com'])).toBe(
       true,
     )
-    expect(isDomainCoveredByBypass('notkuaishou.com', ['kuaishou.com'])).toBe(
+    expect(isDomainCoveredByBypass('notexample.com', ['example.com'])).toBe(
       false,
     )
     expect(isDomainCoveredByBypass('10.0.0.1', ['10.0.0.0/8'])).toBe(true)

@@ -302,7 +302,7 @@
       },
       "placeholders": {
         "addApp": "例如搜索 Antigravity、Gemini 或输入 /Applications/xxx.app",
-        "addBypass": "例如 corp.kuaishou.com、kuaishou.com、100.64.0.0/10"
+        "addBypass": "例如 corp.example.com、example.com、100.64.0.0/10"
       },
       "actions": {
         "add": "添加",

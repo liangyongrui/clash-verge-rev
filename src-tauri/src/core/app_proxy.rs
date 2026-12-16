@@ -181,7 +181,7 @@ pub fn classify_bypass_entry(input: &str) -> Option<BypassEntry> {
         return Some(BypassEntry::Ipv6Cidr(format!("{ip}/128")));
     }
 
-    // Validate domain suffix (e.g. `cn`, `corp.kuaishou.com`)
+    // Validate domain suffix (e.g. `cn`, `corp.example.com`)
     if trimmed.len() > 253 {
         return None;
     }
@@ -732,20 +732,20 @@ mod tests {
     #[test]
     fn normalizes_urls_wildcards_domains_and_cidrs() {
         assert_eq!(
-            normalize_bypass_entry("https://Docs.Corp.Kuaishou.com/path?a=1"),
-            Some("docs.corp.kuaishou.com".to_owned())
+            normalize_bypass_entry("https://Docs.Corp.Example.com/path?a=1"),
+            Some("docs.corp.example.com".to_owned())
         );
         assert_eq!(
             normalize_bypass_entry("Https://Mixed.Example.com/test"),
             Some("mixed.example.com".to_owned())
         );
         assert_eq!(
-            normalize_bypass_entry("*.corp.kuaishou.com."),
-            Some("corp.kuaishou.com".to_owned())
+            normalize_bypass_entry("*.corp.example.com."),
+            Some("corp.example.com".to_owned())
         );
         assert_eq!(
-            normalize_bypass_entry("+.kuaishou.com:8443"),
-            Some("kuaishou.com".to_owned())
+            normalize_bypass_entry("+.example.com:8443"),
+            Some("example.com".to_owned())
         );
         assert_eq!(normalize_bypass_entry("CN"), Some("cn".to_owned()));
         assert_eq!(
@@ -767,8 +767,8 @@ mod tests {
     #[test]
     fn classifies_domains_and_cidrs_accurately() {
         assert_eq!(
-            classify_bypass_entry("corp.kuaishou.com"),
-            Some(BypassEntry::Domain("corp.kuaishou.com".to_owned()))
+            classify_bypass_entry("corp.example.com"),
+            Some(BypassEntry::Domain("corp.example.com".to_owned()))
         );
         assert_eq!(
             classify_bypass_entry("100.64.0.0/10"),
@@ -783,14 +783,14 @@ mod tests {
     #[test]
     fn matches_connections_against_domain_and_cidr_bypass_entries() {
         let entries = vec![
-            BypassEntry::Domain("kuaishou.com".to_owned()),
+            BypassEntry::Domain("example.com".to_owned()),
             BypassEntry::Ipv4Cidr("100.64.0.0/10".to_owned()),
             BypassEntry::Ipv6Cidr("2001:db8::/32".to_owned()),
         ];
 
-        assert!(connection_matches_bypass("docs.corp.kuaishou.com.", "1.2.3.4", &entries));
-        assert!(connection_matches_bypass("kuaishou.com", "", &entries));
-        assert!(!connection_matches_bypass("notkuaishou.com", "1.2.3.4", &entries));
+        assert!(connection_matches_bypass("docs.corp.example.com.", "1.2.3.4", &entries));
+        assert!(connection_matches_bypass("example.com", "", &entries));
+        assert!(!connection_matches_bypass("notexample.com", "1.2.3.4", &entries));
         assert!(connection_matches_bypass("", "100.100.1.5", &entries));
         assert!(!connection_matches_bypass("", "100.128.0.1", &entries));
         assert!(connection_matches_bypass("", "2001:db8:abcd::1", &entries));
