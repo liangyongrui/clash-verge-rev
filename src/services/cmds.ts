@@ -19,6 +19,7 @@ import type {
 
 export type {
   AppProxyStatus,
+  BackgroundDomainTrafficDelta,
   InstalledAppInfo,
   RunningMode,
   RunStateView_Serialize as RunState,
@@ -516,4 +517,8 @@ export async function listInstalledApps() {
 
 export async function syncAppProxy() {
   return commands.syncAppProxy()
+}
+
+export async function drainBackgroundDomainTraffic() {
+  return commands.drainBackgroundDomainTraffic()
 }

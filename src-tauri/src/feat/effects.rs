@@ -86,10 +86,11 @@ verge_registry! {
     tun_tray_icon => [TrayIcon];
     enable_tun_mode => Tun;
     enable_app_proxy_mode => [ClashConfig, AppProxy, TrayMenu, TrayTooltip, TrayIcon];
-    app_proxy_apps => [ClashConfig, AppProxy];
-    app_proxy_group => [ClashConfig, AppProxy];
+    app_proxy_apps => [ClashConfig, AppProxy, TrayMenu, TrayTooltip, TrayIcon];
+    app_proxy_group => [ClashConfig];
     app_proxy_direct_cn => [ClashConfig];
     app_proxy_bypass_domains => [ClashConfig, AppProxy];
+    app_proxy_preserve_profile_rules => [ClashConfig];
     enable_auto_launch => [Autostart];
     enable_silent_start => NoEffect;
     enable_system_proxy => [SystemProxy, TrayMenu, TrayTooltip, TrayIcon];

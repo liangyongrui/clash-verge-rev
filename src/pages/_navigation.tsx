@@ -58,15 +58,11 @@ export const navItems: NavigationItem[] = [
     icon: [<LanguageOutlinedIcon key="mui" />, <ConnectionsSvg key="svg" />],
     Component: ConnectionsPage,
   },
-  ...(!isMacOS
-    ? [
-        {
-          ...navigationItems.rules,
-          icon: [<ForkRightOutlinedIcon key="mui" />, <RulesSvg key="svg" />],
-          Component: RulesPage,
-        },
-      ]
-    : []),
+  {
+    ...navigationItems.rules,
+    icon: [<ForkRightOutlinedIcon key="mui" />, <RulesSvg key="svg" />],
+    Component: RulesPage,
+  },
   {
     ...navigationItems.logs,
     icon: [<SubjectOutlinedIcon key="mui" />, <LogsSvg key="svg" />],

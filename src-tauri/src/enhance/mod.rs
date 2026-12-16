@@ -27,6 +27,7 @@ struct ConfigValues {
     app_proxy_group: Option<String>,
     app_proxy_direct_cn: bool,
     app_proxy_bypass_domains: Vec<std::string::String>,
+    app_proxy_preserve_profile_rules: bool,
     enable_dns_settings: bool,
     dns_override_confirmation: Option<String>,
 }
@@ -94,6 +95,7 @@ async fn get_config_values(profile_uid: &str) -> ConfigValues {
         ref app_proxy_group,
         ref app_proxy_direct_cn,
         ref app_proxy_bypass_domains,
+        ref app_proxy_preserve_profile_rules,
         ref enable_builtin_enhanced,
         ref verge_socks_enabled,
         ref verge_http_enabled,
@@ -107,7 +109,8 @@ async fn get_config_values(profile_uid: &str) -> ConfigValues {
     let has_app_proxy_apps = app_proxy_apps
         .as_deref()
         .is_some_and(|list| !crate::core::app_proxy::normalize_app_entries(list).is_empty());
-    let enable_app_proxy = enable_app_proxy_mode.unwrap_or(false) && has_app_proxy_apps;
+    let enable_app_proxy =
+        crate::core::app_proxy::is_supported() && enable_app_proxy_mode.unwrap_or(false) && has_app_proxy_apps;
     let app_proxy_group = app_proxy_group
         .as_deref()
         .map(str::trim)
@@ -116,8 +119,8 @@ async fn get_config_values(profile_uid: &str) -> ConfigValues {
     let app_proxy_direct_cn = app_proxy_direct_cn.unwrap_or(true);
     let app_proxy_bypass_domains = app_proxy_bypass_domains
         .as_deref()
-        .map(crate::core::app_proxy::normalize_bypass_entries)
-        .unwrap_or_default();
+        .map_or_default(crate::core::app_proxy::normalize_bypass_entries);
+    let app_proxy_preserve_profile_rules = app_proxy_preserve_profile_rules.unwrap_or(false);
 
     let (enable_tun, enable_builtin, socks_enabled, http_enabled, enable_dns_settings) = (
         !enable_app_proxy && enable_tun_mode.unwrap_or(false),
@@ -153,6 +156,7 @@ async fn get_config_values(profile_uid: &str) -> ConfigValues {
         app_proxy_group,
         app_proxy_direct_cn,
         app_proxy_bypass_domains,
+        app_proxy_preserve_profile_rules,
         enable_dns_settings,
         dns_override_confirmation,
     }
@@ -280,6 +284,41 @@ fn take_mapping(config: &mut Mapping, key: &str) -> Mapping {
 }
 
 const APP_PROXY_DNS_OUTBOUND: &str = "__tunless_dns__";
+const APP_PROXY_OUTBOUND_ALIAS: &str = "__tunless_outbound__";
+const LOCAL_INTRANET_SUFFIXES: &[&str] = &["local", "lan", "internal", "home.arpa"];
+
+fn needs_outbound_alias(target: &str) -> bool {
+    target != "DIRECT" && target.contains([',', '&', '=', '#', '?'])
+}
+
+fn ensure_outbound_alias(config: &mut Mapping, target: &str) -> std::string::String {
+    if !needs_outbound_alias(target) {
+        return target.to_owned();
+    }
+
+    let mut groups = config
+        .remove("proxy-groups")
+        .and_then(|v| match v {
+            Value::Sequence(seq) => Some(seq),
+            _ => None,
+        })
+        .unwrap_or_default();
+    groups.retain(|item| {
+        item.as_mapping()
+            .and_then(|m| m.get("name"))
+            .and_then(Value::as_str)
+            != Some(APP_PROXY_OUTBOUND_ALIAS)
+    });
+    let mut alias = Mapping::new();
+    alias.insert(Value::from("name"), Value::from(APP_PROXY_OUTBOUND_ALIAS));
+    alias.insert(Value::from("type"), Value::from("select"));
+    alias.insert(Value::from("hidden"), Value::from(true));
+    alias.insert(Value::from("proxies"), Value::Sequence(vec![Value::from(target)]));
+    groups.push(Value::Mapping(alias));
+    config.insert(Value::from("proxy-groups"), Value::Sequence(groups));
+
+    APP_PROXY_OUTBOUND_ALIAS.to_owned()
+}
 
 fn resolve_app_proxy_target(config: &Mapping, requested: Option<&str>) -> std::string::String {
     let mut group_names: Vec<(std::string::String, std::string::String)> = Vec::new();
@@ -384,10 +423,12 @@ fn apply_app_proxy_config(
     requested_group: Option<&str>,
     direct_cn: bool,
     bypass_entries: &[std::string::String],
+    preserve_profile_rules: bool,
 ) -> Mapping {
     use crate::core::app_proxy::{BypassEntry, classify_bypass_entry};
 
     let target = resolve_app_proxy_target(&config, requested_group);
+    let safe_target = ensure_outbound_alias(&mut config, &target);
 
     let mut tun = take_mapping(&mut config, "tun");
     tun.insert(Value::from("enable"), Value::from(false));
@@ -474,6 +515,10 @@ fn apply_app_proxy_config(
         .collect();
 
     let mut app_nameserver_policy = Mapping::new();
+    app_nameserver_policy.insert(Value::from("localhost"), Value::from("system"));
+    for suffix in LOCAL_INTRANET_SUFFIXES {
+        app_nameserver_policy.insert(Value::from(format!("+.{suffix}")), Value::from("system"));
+    }
     for entry in &classified_bypass {
         if let BypassEntry::Domain(domain) = entry {
             app_nameserver_policy.insert(Value::from(format!("+.{domain}")), Value::from("system"));
@@ -489,15 +534,15 @@ fn apply_app_proxy_config(
         );
     }
 
-    let doh_servers = if target == "DIRECT" {
+    let doh_servers = if safe_target == "DIRECT" {
         vec![
             Value::from("https://1.1.1.1/dns-query"),
             Value::from("https://8.8.8.8/dns-query"),
         ]
     } else {
         vec![
-            Value::from(format!("https://1.1.1.1/dns-query#{target}")),
-            Value::from(format!("https://8.8.8.8/dns-query#{target}")),
+            Value::from(format!("https://1.1.1.1/dns-query#{safe_target}")),
+            Value::from(format!("https://8.8.8.8/dns-query#{safe_target}")),
         ]
     };
     dns.insert(Value::from("nameserver"), Value::Sequence(doh_servers));
@@ -513,7 +558,11 @@ fn apply_app_proxy_config(
         Value::from("IP-CIDR6,::1/128,DIRECT,no-resolve"),
         Value::from("IP-CIDR6,fc00::/7,DIRECT,no-resolve"),
         Value::from("IP-CIDR6,fe80::/10,DIRECT,no-resolve"),
+        Value::from("DOMAIN,localhost,DIRECT"),
     ];
+    for suffix in LOCAL_INTRANET_SUFFIXES {
+        rules.push(Value::from(format!("DOMAIN-SUFFIX,{suffix},DIRECT")));
+    }
 
     for entry in &classified_bypass {
         match entry {
@@ -534,7 +583,26 @@ fn apply_app_proxy_config(
         rules.push(Value::from("GEOIP,CN,DIRECT,no-resolve"));
     }
 
-    rules.push(Value::from(format!("MATCH,{target}")));
+    if preserve_profile_rules {
+        let existing_rules = config
+            .remove("rules")
+            .and_then(|v| match v {
+                Value::Sequence(seq) => Some(seq),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let has_match_rule = existing_rules.iter().any(|item| {
+            item.as_str()
+                .is_some_and(|rule| rule.trim_start().to_ascii_uppercase().starts_with("MATCH,"))
+        });
+        rules.extend(existing_rules);
+        if !has_match_rule {
+            rules.push(Value::from(format!("MATCH,{safe_target}")));
+        }
+    } else {
+        config.remove("rule-providers");
+        rules.push(Value::from(format!("MATCH,{safe_target}")));
+    }
     config.insert(Value::from("rules"), Value::Sequence(rules));
 
     // Sniff TLS/HTTP domain names on pure-IP flows and override the destination
@@ -616,6 +684,7 @@ pub async fn render_runtime_config(
             settings.app_proxy_group.as_deref(),
             settings.app_proxy_direct_cn,
             &settings.app_proxy_bypass_domains,
+            settings.app_proxy_preserve_profile_rules,
         )
     } else {
         config
@@ -669,14 +738,20 @@ proxy-groups:
 
         let config: serde_yaml_ng::Mapping =
             serde_yaml_ng::from_str(config_str).expect("Failed to parse test yaml");
-        let out = apply_app_proxy_config(config, Some("ProxyGroup"), false, &[]);
+        let out = apply_app_proxy_config(config, Some("ProxyGroup"), false, &[], false);
 
         assert_eq!(out.get("mode").and_then(Value::as_str), Some("rule"));
         let dns = out.get("dns").and_then(Value::as_mapping).expect("dns mapping");
         assert_eq!(dns.get("enhanced-mode").and_then(Value::as_str), Some("redir-host"));
         assert!(!dns.contains_key("fake-ip-range"));
         assert!(!dns.contains_key("fallback"));
-        assert!(!dns.contains_key("nameserver-policy"));
+        let app_policy = dns
+            .get("nameserver-policy")
+            .and_then(Value::as_mapping)
+            .expect("default local nameserver-policy mapping");
+        assert!(!app_policy.contains_key("+.v51124-3a.qpon"));
+        assert_eq!(app_policy.get("+.local").and_then(Value::as_str), Some("system"));
+        assert_eq!(app_policy.get("localhost").and_then(Value::as_str), Some("system"));
 
         let proxy_ns: Vec<&str> = dns
             .get("proxy-server-nameserver")
@@ -749,7 +824,7 @@ proxy-groups:
 
         let config: serde_yaml_ng::Mapping =
             serde_yaml_ng::from_str(config_str).expect("Failed to parse test yaml");
-        let out = apply_app_proxy_config(config, Some("ProxyGroup"), false, &[]);
+        let out = apply_app_proxy_config(config, Some("ProxyGroup"), false, &[], false);
 
         let dns = out.get("dns").and_then(Value::as_mapping).expect("dns mapping");
         let default_ns: Vec<&str> = dns
@@ -803,7 +878,7 @@ proxy-groups:
             "10.88.0.0/16".to_owned(),
             "2001:db8::/32".to_owned(),
         ];
-        let out = apply_app_proxy_config(config, Some("ProxyGroup"), true, &bypass);
+        let out = apply_app_proxy_config(config, Some("ProxyGroup"), true, &bypass, false);
 
         let dns = out.get("dns").and_then(Value::as_mapping).expect("dns mapping");
         let app_policy = dns
@@ -880,5 +955,122 @@ proxy-groups:
         assert!(sniff_protocols.contains_key("HTTP"));
         assert!(!sniff_protocols.contains_key("QUIC"));
         assert!(sniffer.get("skip-dst-address").and_then(Value::as_sequence).is_some());
+    }
+
+    #[test]
+    fn app_proxy_aliases_special_char_group_names_and_cleans_unused_rule_providers() {
+        let config_str = r#"
+proxy-groups:
+  - name: "Proxy, Media & AI"
+    type: select
+    proxies:
+      - "DIRECT"
+rule-providers:
+  ads:
+    type: http
+    behavior: domain
+    url: "https://example.com/ads.yaml"
+rules:
+  - "RULE-SET,ads,REJECT"
+  - "MATCH,Proxy, Media & AI"
+"#;
+
+        let config: serde_yaml_ng::Mapping =
+            serde_yaml_ng::from_str(config_str).expect("Failed to parse test yaml");
+        let out = apply_app_proxy_config(config, Some("Proxy, Media & AI"), false, &[], false);
+
+        assert!(!out.contains_key("rule-providers"));
+        let dns = out.get("dns").and_then(Value::as_mapping).expect("dns mapping");
+        let ns: Vec<&str> = dns
+            .get("nameserver")
+            .and_then(Value::as_sequence)
+            .expect("nameserver sequence")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(
+            ns,
+            vec![
+                "https://1.1.1.1/dns-query#__tunless_outbound__",
+                "https://8.8.8.8/dns-query#__tunless_outbound__",
+            ]
+        );
+
+        let rules: Vec<&str> = out
+            .get("rules")
+            .and_then(Value::as_sequence)
+            .expect("rules sequence")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(rules.last().copied(), Some("MATCH,__tunless_outbound__"));
+
+        let groups = out
+            .get("proxy-groups")
+            .and_then(Value::as_sequence)
+            .expect("proxy-groups sequence");
+        let alias = groups
+            .iter()
+            .filter_map(Value::as_mapping)
+            .find(|g| g.get("name").and_then(Value::as_str) == Some("__tunless_outbound__"))
+            .expect("alias group should exist");
+        assert_eq!(alias.get("hidden").and_then(Value::as_bool), Some(true));
+        let alias_proxies: Vec<&str> = alias
+            .get("proxies")
+            .and_then(Value::as_sequence)
+            .expect("alias proxies")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(alias_proxies, vec!["Proxy, Media & AI"]);
+    }
+
+    #[test]
+    fn app_proxy_preserves_profile_rules_and_providers_when_enabled() {
+        let config_str = r#"
+proxy-groups:
+  - name: "ProxyGroup"
+    type: select
+    proxies:
+      - "DIRECT"
+rule-providers:
+  ads:
+    type: http
+    behavior: domain
+    url: "https://example.com/ads.yaml"
+rules:
+  - "RULE-SET,ads,REJECT"
+  - "DOMAIN-SUFFIX,openai.com,USGroup"
+  - "MATCH,ProxyGroup"
+"#;
+
+        let config: serde_yaml_ng::Mapping =
+            serde_yaml_ng::from_str(config_str).expect("Failed to parse test yaml");
+        let bypass = vec!["corp.example.com".to_owned()];
+        let out = apply_app_proxy_config(config, Some("ProxyGroup"), true, &bypass, true);
+
+        assert!(out.contains_key("rule-providers"));
+        let rules: Vec<&str> = out
+            .get("rules")
+            .and_then(Value::as_sequence)
+            .expect("rules sequence")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let bypass_idx = rules
+            .iter()
+            .position(|r| *r == "DOMAIN-SUFFIX,corp.example.com,DIRECT")
+            .expect("bypass rule");
+        let reject_idx = rules
+            .iter()
+            .position(|r| *r == "RULE-SET,ads,REJECT")
+            .expect("profile reject rule");
+        let openai_idx = rules
+            .iter()
+            .position(|r| *r == "DOMAIN-SUFFIX,openai.com,USGroup")
+            .expect("profile regional rule");
+        assert!(bypass_idx < reject_idx);
+        assert!(reject_idx < openai_idx);
+        assert_eq!(rules.iter().filter(|r| r.starts_with("MATCH,")).count(), 1);
     }
 }

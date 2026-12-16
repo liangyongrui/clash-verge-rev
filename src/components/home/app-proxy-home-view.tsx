@@ -14,6 +14,7 @@ import {
   RouterRounded,
   ShieldOutlined,
   SpeedOutlined,
+  SyncRounded,
 } from '@mui/icons-material'
 import {
   Alert,
@@ -24,6 +25,7 @@ import {
   Grid,
   IconButton,
   LinearProgress,
+  Menu,
   MenuItem,
   Select,
   Stack,
@@ -35,17 +37,25 @@ import {
 } from '@mui/material'
 import { open as openFileDialog } from '@tauri-apps/plugin-dialog'
 import { useLockFn } from 'ahooks'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  type MouseEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router'
 
 import { Switch } from '@/components/base'
+import { getConnectionRootDomain } from '@/components/connection/connection-rule'
 import { EnhancedCard } from '@/components/home/enhanced-card'
 import { EnhancedTrafficStats } from '@/components/home/enhanced-traffic-stats'
 import { HomeProfileCard } from '@/components/home/home-profile-card'
 import { useProxySelection } from '@/hooks/use-proxy-selection'
 import { useSystemState } from '@/hooks/use-system-state'
 import { useVerge } from '@/hooks/use-verge'
+import { useVisibility } from '@/hooks/use-visibility'
 import {
   useAppRefreshers,
   useClashConfigData,
@@ -57,9 +67,11 @@ import {
   getAppProxyStatus,
   listInstalledApps,
   patchClashMode,
+  syncAppProxy,
 } from '@/services/cmds'
 import delayManager from '@/services/delay'
 import {
+  type DomainTrafficEntry,
   isDomainCoveredByBypass,
   useDomainTraffic,
 } from '@/services/domain-traffic'
@@ -72,7 +84,10 @@ import {
   memberDetails,
   resolveMember,
 } from '@/types/proxy-view'
-import { parseBypassEntries } from '@/utils/app-proxy-bypass'
+import {
+  normalizeBypassEntry,
+  parseBypassEntries,
+} from '@/utils/app-proxy-bypass'
 import { DEFAULT_DELAY_TIMEOUT } from '@/utils/delay'
 import parseTraffic from '@/utils/parse-traffic'
 
@@ -111,6 +126,7 @@ export const AppProxyHomeView = ({
   const navigate = useNavigate()
   const theme = useTheme()
   const isDark = theme.palette.mode === 'dark'
+  const pageVisible = useVisibility()
 
   const { verge, mutateVerge, patchVerge } = useVerge()
   const {
@@ -143,6 +159,11 @@ export const AppProxyHomeView = ({
   const [installedApps, setInstalledApps] = useState<InstalledAppInfo[]>([])
   const [inputValue, setInputValue] = useState('')
   const [bypassInput, setBypassInput] = useState('')
+  const [bypassMenu, setBypassMenu] = useState<{
+    anchorEl: HTMLElement
+    exact: string
+    root: string
+  } | null>(null)
 
   const enabled = Boolean(verge?.enable_app_proxy_mode)
   const tunEnabled = Boolean(verge?.enable_tun_mode && !enabled)
@@ -153,6 +174,7 @@ export const AppProxyHomeView = ({
   )
   const configuredGroup = (verge?.app_proxy_group ?? '').trim()
   const directCn = verge?.app_proxy_direct_cn ?? true
+  const preserveProfileRules = Boolean(verge?.app_proxy_preserve_profile_rules)
   const bypassDomains = useMemo(
     () => (verge?.app_proxy_bypass_domains ?? []).filter(Boolean),
     [verge?.app_proxy_bypass_domains],
@@ -171,34 +193,52 @@ export const AppProxyHomeView = ({
   }, [])
 
   useEffect(() => {
-    void refreshStatus()
     void listInstalledApps()
       .then((apps) => setInstalledApps(apps))
       .catch(() => {})
-  }, [refreshStatus])
+  }, [])
 
   useEffect(() => {
+    if (!pageVisible) return
     void refreshStatus()
     if (!enabled) return
     const timer = window.setInterval(() => {
       void refreshStatus()
     }, 5000)
     return () => window.clearInterval(timer)
-  }, [enabled, refreshStatus])
+  }, [enabled, pageVisible, refreshStatus])
 
   const selectableGroups = useMemo(() => {
     if (!proxyView?.groups) return []
-    return proxyView.groups.filter((g) => g.type === 'Selector')
+    return proxyView.groups.filter(
+      (g) =>
+        g.type === 'Selector' &&
+        g.name !== '__tunless_outbound__' &&
+        g.name !== '__tunless_dns__',
+    )
   }, [proxyView])
 
   const activeGroup = useMemo(() => {
     if (!proxyView?.groups?.length) return undefined
+    const visibleGroups = proxyView.groups.filter(
+      (g) => g.name !== '__tunless_outbound__' && g.name !== '__tunless_dns__',
+    )
     if (configuredGroup) {
-      const matched = proxyView.groups.find((g) => g.name === configuredGroup)
+      const matched = visibleGroups.find((g) => g.name === configuredGroup)
       if (matched) return matched
     }
-    return selectableGroups[0] ?? proxyView.groups[0]
+    return selectableGroups[0] ?? visibleGroups[0]
   }, [proxyView, configuredGroup, selectableGroups])
+
+  const groupOptions = useMemo(() => {
+    if (
+      activeGroup &&
+      !selectableGroups.some((g) => g.name === activeGroup.name)
+    ) {
+      return [activeGroup, ...selectableGroups]
+    }
+    return selectableGroups
+  }, [activeGroup, selectableGroups])
 
   const { groupNodes, groupMembers } = useMemo(() => {
     void delayTick
@@ -216,7 +256,13 @@ export const AppProxyHomeView = ({
         const resolved = resolveMember(proxyView, memberRef)
         if (!isInteractableMember(resolved)) continue
         const detail = memberDetails(resolved)
-        if (!detail?.name || detail.name === '__tunless_dns__') continue
+        if (
+          !detail?.name ||
+          detail.name === '__tunless_dns__' ||
+          detail.name === '__tunless_outbound__'
+        ) {
+          continue
+        }
         if (seen.has(detail.name)) continue
         seen.add(detail.name)
         const delay = delayManager.getDelayFix(resolved, activeGroup.name)
@@ -318,21 +364,28 @@ export const AppProxyHomeView = ({
             }
           : {}),
       })
+      await refreshClashConfig()
+      refreshProxy()
       if (nextEnabled) {
-        await mutate(() => patchClashMode('global'), {
-          id: 'patch-clash-mode',
-          errorNotice: false,
-        })
-        await refreshClashConfig()
-        if (activeGroup?.now) {
-          selectProxy('GLOBAL', activeGroup.now)
-        }
         showNotice.success('home.components.appProxyHome.tunEnabledNotice')
       } else {
         showNotice.info('home.components.appProxyHome.tunDisabledNotice')
       }
     } catch {
       // Notice already shown in applyVergePatch.
+    }
+  })
+
+  const handleResyncEngine = useLockFn(async () => {
+    setSyncing(true)
+    try {
+      const next = await syncAppProxy()
+      setStatus(next)
+      showNotice.success('home.components.appProxyHome.resyncSuccess')
+    } catch (err) {
+      showNotice.error(err)
+    } finally {
+      setSyncing(false)
     }
   })
 
@@ -454,6 +507,23 @@ export const AppProxyHomeView = ({
     }
   })
 
+  const handleTogglePreserveProfileRules = useLockFn(
+    async (nextPreserve: boolean) => {
+      try {
+        await applyVergePatch({
+          app_proxy_preserve_profile_rules: nextPreserve,
+        })
+        showNotice.success(
+          nextPreserve
+            ? 'home.components.appProxyHome.preserveProfileRulesEnabledNotice'
+            : 'home.components.appProxyHome.preserveProfileRulesDisabledNotice',
+        )
+      } catch {
+        // Notice already shown.
+      }
+    },
+  )
+
   const handleAddBypassFromInput = useLockFn(async () => {
     const raw = bypassInput.trim()
     if (!raw) return
@@ -502,19 +572,47 @@ export const AppProxyHomeView = ({
     }
   })
 
-  const handleQuickBypassDomain = useLockFn(async (domain: string) => {
-    if (isDomainCoveredByBypass(domain, bypassDomains)) return
+  const handleQuickBypassDomain = useLockFn(async (rawTarget: string) => {
+    const normalized = normalizeBypassEntry(rawTarget)
+    if (!normalized) return
+    if (
+      bypassDomains.includes(normalized) ||
+      isDomainCoveredByBypass(rawTarget, bypassDomains)
+    ) {
+      return
+    }
     try {
       await applyVergePatch({
-        app_proxy_bypass_domains: [...bypassDomains, domain],
+        app_proxy_bypass_domains: [...bypassDomains, normalized],
       })
       showNotice.success(
-        t('home.components.appProxyHome.bypassAddedNotice', { name: domain }),
+        t('home.components.appProxyHome.bypassAddedNotice', {
+          name: normalized,
+        }),
       )
     } catch {
       // Notice already shown.
     }
   })
+
+  const handleTopDomainBypassClick = async (
+    event: MouseEvent<HTMLElement>,
+    item: DomainTrafficEntry,
+  ) => {
+    if (item.isIp) {
+      await handleQuickBypassDomain(item.domain)
+      return
+    }
+    const anchorEl = event.currentTarget
+    const root = await getConnectionRootDomain(item.domain).catch(
+      () => undefined,
+    )
+    if (root && root !== item.domain) {
+      setBypassMenu({ anchorEl, exact: item.domain, root })
+      return
+    }
+    await handleQuickBypassDomain(item.domain)
+  }
 
   const isRunning = Boolean(enabled && status?.running)
   const tunlessMissing = Boolean(status && !status.tunless_installed)
@@ -523,14 +621,18 @@ export const AppProxyHomeView = ({
     [status?.capture],
   )
 
+  const tunModeLabel =
+    clashMode === 'global'
+      ? t('home.components.appProxyHome.tunModeGlobal')
+      : clashMode === 'direct'
+        ? t('home.components.appProxyHome.tunModeDirect')
+        : t('home.components.appProxyHome.tunModeRule')
+
   const statusText = syncing
     ? t('home.components.appProxyHome.statusSyncing')
     : tunEnabled
       ? t('home.components.appProxyHome.tunFallbackRunning', {
-          mode:
-            clashMode === 'global'
-              ? t('home.components.appProxyHome.tunModeGlobal')
-              : t('home.components.appProxyHome.tunModeRule'),
+          mode: tunModeLabel,
         })
       : isRunning
         ? degraded
@@ -649,18 +751,35 @@ export const AppProxyHomeView = ({
                     {statusText}
                   </Typography>
                 </Box>
-                <Tooltip title={t('settings.modals.appProxy.actions.refresh')}>
-                  <span>
-                    <IconButton
-                      size="small"
-                      disabled={loadingStatus}
-                      onClick={() => void refreshStatus()}
-                      sx={{ p: 0.5 }}
-                    >
-                      <RefreshRounded sx={{ fontSize: 16 }} />
-                    </IconButton>
-                  </span>
-                </Tooltip>
+                <Stack direction="row" spacing={0.25} sx={{ alignItems: 'center' }}>
+                  {enabled && (
+                    <Tooltip title={t('home.components.appProxyHome.resyncEngine')}>
+                      <span>
+                        <IconButton
+                          size="small"
+                          disabled={syncing}
+                          color={!isRunning || degraded ? 'warning' : 'default'}
+                          onClick={() => void handleResyncEngine()}
+                          sx={{ p: 0.5 }}
+                        >
+                          <SyncRounded sx={{ fontSize: 16 }} />
+                        </IconButton>
+                      </span>
+                    </Tooltip>
+                  )}
+                  <Tooltip title={t('settings.modals.appProxy.actions.refresh')}>
+                    <span>
+                      <IconButton
+                        size="small"
+                        disabled={loadingStatus}
+                        onClick={() => void refreshStatus()}
+                        sx={{ p: 0.5 }}
+                      >
+                        <RefreshRounded sx={{ fontSize: 16 }} />
+                      </IconButton>
+                    </span>
+                  </Tooltip>
+                </Stack>
               </Box>
             )}
 
@@ -678,7 +797,7 @@ export const AppProxyHomeView = ({
                 </Typography>
 
                 <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
-                  {selectableGroups.length > 1 ? (
+                  {groupOptions.length > 1 ? (
                     <Select
                       variant="standard"
                       disableUnderline
@@ -692,7 +811,7 @@ export const AppProxyHomeView = ({
                         '& .MuiSelect-select': { py: 0, pr: '20px !important' },
                       }}
                     >
-                      {selectableGroups.map((group) => (
+                      {groupOptions.map((group) => (
                         <MenuItem key={group.name} value={group.name}>
                           <Typography variant="caption">{group.name}</Typography>
                         </MenuItem>
@@ -844,11 +963,7 @@ export const AppProxyHomeView = ({
                         clashMode === 'global' ? 'rule' : 'global',
                       )
                     }
-                    label={
-                      clashMode === 'global'
-                        ? t('home.components.appProxyHome.tunModeGlobal')
-                        : t('home.components.appProxyHome.tunModeRule')
-                    }
+                    label={tunModeLabel}
                     sx={{
                       height: 20,
                       fontSize: 11,
@@ -921,9 +1036,18 @@ export const AppProxyHomeView = ({
                 onChange={(_, value) => {
                   setInputValue('')
                   if (!value) return
-                  const target =
-                    typeof value === 'string' ? value : value.path
-                  void addAppPaths([target])
+                  if (typeof value === 'string') {
+                    const raw = value.trim()
+                    if (!raw) return
+                    const matched = installedApps.find(
+                      (app) =>
+                        app.path === raw ||
+                        app.name.toLowerCase() === raw.toLowerCase(),
+                    )
+                    void addAppPaths([matched ? matched.path : raw])
+                  } else {
+                    void addAppPaths([value.path])
+                  }
                 }}
                 renderOption={(props, option) => {
                   const { key: _key, ...optionProps } = props
@@ -944,12 +1068,6 @@ export const AppProxyHomeView = ({
                     placeholder={t(
                       'home.components.appProxyHome.searchPlaceholder',
                     )}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && inputValue.trim()) {
-                        e.preventDefault()
-                        handleAddFromInput()
-                      }
-                    }}
                   />
                 )}
               />
@@ -1095,27 +1213,64 @@ export const AppProxyHomeView = ({
           icon={<AltRouteRounded />}
           iconColor="success"
           action={
-            <Tooltip title={t('home.components.appProxyHome.directCnTooltip')}>
-              <Stack
-                direction="row"
-                spacing={0.75}
-                sx={{ alignItems: 'center' }}
+            <Stack
+              direction="row"
+              spacing={1.5}
+              sx={{ alignItems: 'center', flexWrap: 'wrap' }}
+            >
+              <Tooltip
+                title={t(
+                  'home.components.appProxyHome.preserveProfileRulesTooltip',
+                )}
               >
-                <Typography
-                  variant="body2"
-                  color="text.secondary"
-                  sx={{ fontSize: 13, userSelect: 'none' }}
+                <Stack
+                  direction="row"
+                  spacing={0.5}
+                  sx={{ alignItems: 'center' }}
                 >
-                  {t('home.components.appProxyHome.directCnLabel')}
-                </Typography>
-                <Switch
-                  edge="end"
-                  disabled={syncing}
-                  checked={directCn}
-                  onChange={(_, val) => void handleToggleDirectCn(val)}
-                />
-              </Stack>
-            </Tooltip>
+                  <Typography
+                    variant="body2"
+                    color="text.secondary"
+                    sx={{ fontSize: 13, userSelect: 'none' }}
+                  >
+                    {t(
+                      'home.components.appProxyHome.preserveProfileRulesLabel',
+                    )}
+                  </Typography>
+                  <Switch
+                    size="small"
+                    edge="end"
+                    disabled={syncing}
+                    checked={preserveProfileRules}
+                    onChange={(_, val) =>
+                      void handleTogglePreserveProfileRules(val)
+                    }
+                  />
+                </Stack>
+              </Tooltip>
+              <Tooltip title={t('home.components.appProxyHome.directCnTooltip')}>
+                <Stack
+                  direction="row"
+                  spacing={0.5}
+                  sx={{ alignItems: 'center' }}
+                >
+                  <Typography
+                    variant="body2"
+                    color="text.secondary"
+                    sx={{ fontSize: 13, userSelect: 'none' }}
+                  >
+                    {t('home.components.appProxyHome.directCnLabel')}
+                  </Typography>
+                  <Switch
+                    size="small"
+                    edge="end"
+                    disabled={syncing}
+                    checked={directCn}
+                    onChange={(_, val) => void handleToggleDirectCn(val)}
+                  />
+                </Stack>
+              </Tooltip>
+            </Stack>
           }
         >
           <Stack spacing={1.25}>
@@ -1276,9 +1431,10 @@ export const AppProxyHomeView = ({
                     : routeKind === 'mixed'
                       ? theme.palette.info.main
                       : theme.palette.primary.main
-                const covered =
-                  !item.isIp &&
-                  isDomainCoveredByBypass(item.domain, bypassDomains)
+                const covered = isDomainCoveredByBypass(
+                  item.domain,
+                  bypassDomains,
+                )
 
                 return (
                   <Box key={item.domain} sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
@@ -1367,30 +1523,28 @@ export const AppProxyHomeView = ({
                           {formatTraffic(total)}
                         </Typography>
 
-                        {!item.isIp && (
-                          covered ? (
-                            <CheckCircleOutlineRounded
-                              sx={{ fontSize: 16, color: 'success.main' }}
-                            />
-                          ) : routeKind !== 'direct' ? (
-                            <Tooltip
-                              title={t('connections.domainStats.addBypass')}
-                            >
-                              <span>
-                                <IconButton
-                                  size="small"
-                                  disabled={syncing}
-                                  onClick={() =>
-                                    void handleQuickBypassDomain(item.domain)
-                                  }
-                                  sx={{ p: 0.25, color: 'success.main' }}
-                                >
-                                  <AltRouteRounded sx={{ fontSize: 15 }} />
-                                </IconButton>
-                              </span>
-                            </Tooltip>
-                          ) : null
-                        )}
+                        {covered ? (
+                          <CheckCircleOutlineRounded
+                            sx={{ fontSize: 16, color: 'success.main' }}
+                          />
+                        ) : routeKind !== 'direct' ? (
+                          <Tooltip
+                            title={t('connections.domainStats.addBypass')}
+                          >
+                            <span>
+                              <IconButton
+                                size="small"
+                                disabled={syncing}
+                                onClick={(e) =>
+                                  void handleTopDomainBypassClick(e, item)
+                                }
+                                sx={{ p: 0.25, color: 'success.main' }}
+                              >
+                                <AltRouteRounded sx={{ fontSize: 15 }} />
+                              </IconButton>
+                            </span>
+                          </Tooltip>
+                        ) : null}
                       </Stack>
                     </Box>
 
@@ -1427,6 +1581,39 @@ export const AppProxyHomeView = ({
           </EnhancedCard>
         </Grid>
       )}
+
+      <Menu
+        anchorEl={bypassMenu?.anchorEl ?? null}
+        open={Boolean(bypassMenu)}
+        onClose={() => setBypassMenu(null)}
+      >
+        {bypassMenu && (
+          <MenuItem
+            onClick={() => {
+              const target = bypassMenu.root
+              setBypassMenu(null)
+              void handleQuickBypassDomain(target)
+            }}
+          >
+            {t('connections.domainStats.bypassRootDomain', {
+              domain: bypassMenu.root,
+            })}
+          </MenuItem>
+        )}
+        {bypassMenu && (
+          <MenuItem
+            onClick={() => {
+              const target = bypassMenu.exact
+              setBypassMenu(null)
+              void handleQuickBypassDomain(target)
+            }}
+          >
+            {t('connections.domainStats.bypassExactHost', {
+              domain: bypassMenu.exact,
+            })}
+          </MenuItem>
+        )}
+      </Menu>
     </Grid>
   )
 }

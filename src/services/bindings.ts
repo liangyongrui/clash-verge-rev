@@ -190,6 +190,10 @@ export const commands = {
     __TAURI_INVOKE<InstalledAppInfo_Serialize[]>('list_installed_apps'),
   syncAppProxy: () =>
     __TAURI_INVOKE<AppProxyStatus_Serialize>('sync_app_proxy'),
+  drainBackgroundDomainTraffic: () =>
+    __TAURI_INVOKE<BackgroundDomainTrafficDelta[]>(
+      'drain_background_domain_traffic',
+    ),
 }
 
 /* Types */
@@ -228,6 +232,21 @@ export type AppProxyStatus_Serialize = {
 export type AutoProxy = {
   enable: boolean
   url: string
+}
+
+export type BackgroundDomainTrafficDelta = {
+  domain: string
+  isIp: boolean
+  upload: number
+  download: number
+  proxyUpload: number
+  proxyDownload: number
+  directUpload: number
+  directDownload: number
+  connections: number
+  lastRoute: string
+  lastProxy: string
+  lastSeen: number
 }
 
 export type ClashInfo = ClashInfo_Serialize | ClashInfo_Deserialize
@@ -448,6 +467,7 @@ export type IVerge_Deserialize = {
   app_proxy_group?: string | null
   app_proxy_direct_cn?: boolean | null
   app_proxy_bypass_domains?: string[] | null
+  app_proxy_preserve_profile_rules?: boolean | null
   enable_auto_launch?: boolean | null
   enable_silent_start?: boolean | null
   enable_system_proxy?: boolean | null
@@ -544,6 +564,7 @@ export type IVerge_Serialize = {
   app_proxy_group?: string
   app_proxy_direct_cn?: boolean
   app_proxy_bypass_domains?: string[]
+  app_proxy_preserve_profile_rules?: boolean
   enable_auto_launch: boolean | null
   enable_silent_start: boolean | null
   enable_system_proxy: boolean | null

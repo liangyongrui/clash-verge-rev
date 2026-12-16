@@ -296,6 +296,7 @@
         "addApp": "搜索本机应用或输入路径",
         "selectedApps": "已添加的代理应用（{{count}}）",
         "directCn": "国内网站 / IP 自动直连",
+        "preserveProfileRules": "沿用订阅原有分流规则",
         "bypassDomains": "直连域名 / 网段白名单（{{count}}）",
         "addBypass": "添加直连域名或网段"
       },
@@ -308,8 +309,9 @@
         "browse": "选择应用",
         "pickApp": "选择要代理的 macOS 应用或可执行文件",
         "refresh": "刷新引擎状态",
+        "resync": "重载 Tunless 引擎",
         "saveAndEnable": "保存并启用",
-        "saveOnly": "仅保存列表"
+        "saveOnly": "仅保存配置"
       },
       "messages": {
         "applied": "应用代理配置已保存并生效",

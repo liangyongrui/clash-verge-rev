@@ -82,6 +82,9 @@ pub struct IVerge {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_proxy_bypass_domains: Option<Vec<String>>,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_proxy_preserve_profile_rules: Option<bool>,
+
     pub enable_auto_launch: Option<bool>,
 
     pub enable_silent_start: Option<bool>,
@@ -446,6 +449,7 @@ impl IVerge {
         patch_opt_field!(self, patch, app_proxy_group);
         patch_opt_field!(self, patch, app_proxy_direct_cn);
         patch_opt_field!(self, patch, app_proxy_bypass_domains);
+        patch_opt_field!(self, patch, app_proxy_preserve_profile_rules);
         patch_opt_field!(self, patch, enable_auto_launch);
         patch_opt_field!(self, patch, enable_silent_start);
         patch_opt_field!(self, patch, enable_hover_jump_navigator);

@@ -165,7 +165,10 @@ const ProxyControlSwitches = ({
     if (value && !isTunModeAvailable) {
       requestService({
         reason: 'tunNeedsService',
-        restore: { enable_tun_mode: value },
+        restore: {
+          enable_tun_mode: value,
+          ...(enable_app_proxy_mode ? { enable_app_proxy_mode: false } : {}),
+        },
       })
       return false
     }

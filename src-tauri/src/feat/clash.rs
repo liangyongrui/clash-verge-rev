@@ -20,6 +20,7 @@ static TLS_CONFIG: LazyLock<Arc<rustls::ClientConfig>> =
 pub async fn restart_clash_core() {
     match CoreManager::global().restart_core().await {
         Ok(_) => {
+            crate::core::app_proxy::resync_if_enabled().await;
             announce(Refresh::Clash);
         }
         Err(err) => {
@@ -111,7 +112,9 @@ pub async fn test_delay(url: String) -> anyhow::Result<u32> {
     let port = parsed.port().unwrap_or(if is_https { 443 } else { 80 });
 
     let verge = Config::verge().await.latest_arc();
-    let proxy_enabled = verge.enable_system_proxy.unwrap_or(false) || verge.enable_tun_mode.unwrap_or(false);
+    let proxy_enabled = verge.enable_system_proxy.unwrap_or(false)
+        || verge.enable_tun_mode.unwrap_or(false)
+        || crate::core::app_proxy::is_app_proxy_active(&verge);
     let proxy_port = if proxy_enabled {
         Some(MixedPort::desired().await)
     } else {

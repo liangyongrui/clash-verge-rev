@@ -62,7 +62,7 @@ export function normalizeBypassEntry(raw: string): string | null {
 
   value = value
     .trim()
-    .replace(/^(?:\*\.|\+\.|\.+)/, '')
+    .replace(/^(?:\*\.|\+\.|\.)+/, '')
     .replace(/\.+$/, '')
     .toLowerCase()
 

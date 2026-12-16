@@ -52,7 +52,9 @@
     "routeMixed": "Mixed",
     "connCount": "{{count}} conn",
     "addBypass": "Bypass",
-    "bypassed": "Bypassed"
+    "bypassed": "Bypassed",
+    "bypassRootDomain": "Bypass root domain ({{domain}})",
+    "bypassExactHost": "Bypass exact host ({{domain}})"
   },
   "ruleDialog": {
     "title": "Add rule…",

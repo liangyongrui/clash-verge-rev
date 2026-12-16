@@ -24,11 +24,7 @@
       },
       "title": "Home Settings"
     },
-    "title": "Home",
-    "modeSwitch": {
-      "traditional": "Classic",
-      "appProxy": "App Proxy"
-    }
+    "title": "Home"
   },
   "components": {
     "appProxyHome": {
@@ -53,6 +49,12 @@
       "directCnTooltip": "When enabled, Chinese websites (geosite:cn) and CN IPs inside proxied apps connect directly using domestic DNS instead of going through the proxy node",
       "directCnEnabledNotice": "Enabled direct routing for CN sites & IPs",
       "directCnDisabledNotice": "Disabled direct CN routing (proxied apps route all non-whitelisted traffic through proxy)",
+      "preserveProfileRulesLabel": "Preserve Profile Rules",
+      "preserveProfileRulesTooltip": "Keep the subscription's original routing rules (e.g. ad-block REJECT, regional AI/streaming groups, rule-providers) after App Proxy direct bypass rules",
+      "preserveProfileRulesEnabledNotice": "Enabled profile routing rules in App Proxy mode",
+      "preserveProfileRulesDisabledNotice": "Switched to single outbound group routing (unused rule-providers disabled)",
+      "resyncEngine": "Reload Tunless engine",
+      "resyncSuccess": "Tunless engine reloaded",
       "bypassHint": "Domains or CIDRs below always connect directly inside proxied apps and keep local/corporate DNS resolution (e.g. corp.example.com, 100.64.0.0/10).",
       "bypassPlaceholder": "Enter bypass domain or CIDR (e.g. corp.example.com, example.cn; separate with comma/space and press Enter)",
       "bypassEmptyHint": "No custom bypass domains yet. CN sites already bypass automatically when 'Direct CN Sites & IPs' is on; add corporate intranet domains here.",
@@ -68,6 +70,7 @@
       "tunFallbackRunning": "Global TUN fallback active · {{mode}} mode",
       "tunModeGlobal": "Global",
       "tunModeRule": "Rule",
+      "tunModeDirect": "Direct",
       "tunEnabledNotice": "Global TUN fallback enabled (App Proxy turned off)",
       "tunDisabledNotice": "Global TUN disabled"
     },

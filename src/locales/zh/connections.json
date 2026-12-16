@@ -52,7 +52,9 @@
     "routeMixed": "混合",
     "connCount": "{{count}} 次",
     "addBypass": "直连豁免",
-    "bypassed": "已豁免"
+    "bypassed": "已豁免",
+    "bypassRootDomain": "豁免主域（{{domain}}）",
+    "bypassExactHost": "仅豁免此域名（{{domain}}）"
   },
   "ruleDialog": {
     "title": "添加规则…",

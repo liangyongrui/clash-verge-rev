@@ -79,7 +79,7 @@ pub async fn toggle_tun_mode(not_save_file: Option<bool>) -> bool {
         &IVerge {
             enable_tun_mode: Some(enable),
             enable_app_proxy_mode: enable.then_some(false),
-            enable_system_proxy: enable.then_some(false),
+            enable_system_proxy: (cfg!(target_os = "macos") && enable).then_some(false),
             ..IVerge::default()
         },
         not_save_file.unwrap_or(false),
@@ -116,8 +116,8 @@ pub async fn toggle_app_proxy_mode() -> bool {
     match super::patch_verge(
         &IVerge {
             enable_app_proxy_mode: Some(enable),
-            enable_system_proxy: Some(false),
-            enable_tun_mode: Some(false),
+            enable_system_proxy: enable.then_some(false),
+            enable_tun_mode: enable.then_some(false),
             ..IVerge::default()
         },
         false,
@@ -136,6 +136,89 @@ pub async fn toggle_app_proxy_mode() -> bool {
             logging!(error, Type::ProxyMode, "toggle app proxy mode failed: {err:#}");
             current
         }
+    }
+}
+
+/// Keep macOS emergency TUN fallback consistent across Homepage, Settings, Tray, Hotkey, and Service Restore:
+/// - Turning TUN on switches Clash mode to `global` and aligns `GLOBAL` outbound to the app-proxy group's active node.
+/// - Turning TUN off (when App Proxy isn't taking over) restores Clash mode back from `global` to `rule`.
+#[cfg(target_os = "macos")]
+pub(super) async fn sync_macos_tun_clash_mode(requested_tun: bool) {
+    let verge = Config::verge().await.data_arc();
+    let tun_active = verge.enable_tun_mode.unwrap_or(false);
+    let app_proxy_active = crate::core::app_proxy::is_app_proxy_active(&verge);
+    let configured_group = verge
+        .app_proxy_group
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    drop(verge);
+
+    if requested_tun && tun_active && !app_proxy_active {
+        if let Err(err) = super::change_clash_mode("global".into()).await {
+            logging!(
+                warn,
+                Type::ProxyMode,
+                "Failed to switch Clash mode to global for macOS TUN fallback: {err}"
+            );
+            return;
+        }
+        align_global_outbound_to_app_proxy_group(configured_group.as_deref()).await;
+    } else if !requested_tun && !tun_active && !app_proxy_active {
+        let current_mode = Config::clash()
+            .await
+            .data_arc()
+            .0
+            .get("mode")
+            .and_then(serde_yaml_ng::Value::as_str)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if current_mode == "global"
+            && let Err(err) = super::change_clash_mode("rule".into()).await
+        {
+            logging!(
+                warn,
+                Type::ProxyMode,
+                "Failed to restore Clash mode to rule after disabling macOS TUN fallback: {err}"
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+async fn align_global_outbound_to_app_proxy_group(configured_group: Option<&str>) {
+    let mihomo = handle::Handle::mihomo();
+    let Ok(proxies_resp) = mihomo.get_proxies().await else {
+        return;
+    };
+    let proxies = &proxies_resp.proxies;
+    let group_now = configured_group
+        .and_then(|name| proxies.get(name))
+        .and_then(|p| p.now.as_deref())
+        .or_else(|| {
+            proxies
+                .iter()
+                .find(|(name, p)| {
+                    name.as_str() != "GLOBAL"
+                        && name.as_str() != "__tunless_outbound__"
+                        && p.proxy_type == tauri_plugin_mihomo::models::ProxyType::Selector
+                })
+                .and_then(|(_, p)| p.now.as_deref())
+        });
+
+    let Some(target_node) = group_now.filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case("DIRECT") && !n.eq_ignore_ascii_case("REJECT")) else {
+        return;
+    };
+
+    if let Err(err) = mihomo.select_node_for_group("GLOBAL", target_node).await {
+        logging!(
+            warn,
+            Type::ProxyMode,
+            "Failed to align GLOBAL exit to '{target_node}' for macOS TUN fallback: {err}"
+        );
+    } else {
+        announce(Refresh::Proxies);
     }
 }
 

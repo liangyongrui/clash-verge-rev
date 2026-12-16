@@ -4,6 +4,7 @@ import {
   getDomainTrafficSnapshot,
   ingestConnectionsSnapshot,
   isDomainCoveredByBypass,
+  mergeBackgroundDomainTraffic,
   resetDomainTraffic,
 } from './domain-traffic'
 
@@ -44,7 +45,7 @@ describe('domain-traffic', () => {
     resetDomainTraffic()
   })
 
-  test('accumulates per-domain deltas without double-counting and skips internal DNS/DoH', () => {
+  test('accumulates per-domain deltas without double-counting and skips internal DNS/DoH and REJECT', () => {
     const connProxy = makeConn('c1', {
       upload: 100,
       download: 500,
@@ -56,6 +57,20 @@ describe('domain-traffic', () => {
       chains: ['DIRECT'],
       rule: 'DomainSuffix',
       metadata: { host: '', sniffHost: 'docs.corp.kuaishou.com' },
+    })
+    const connPass = makeConn('c-pass', {
+      upload: 10,
+      download: 20,
+      chains: ['PASS'],
+      rule: 'Match',
+      metadata: { host: 'pass.example.com' },
+    })
+    const connReject = makeConn('c-reject', {
+      upload: 500,
+      download: 900,
+      chains: ['REJECT'],
+      rule: 'DomainSuffix',
+      metadata: { host: 'ads.example.com' },
     })
     const connTunlessDns = makeConn('c3', {
       upload: 30,
@@ -80,6 +95,8 @@ describe('domain-traffic', () => {
     ingestConnectionsSnapshot([
       connProxy,
       connDirect,
+      connPass,
+      connReject,
       connTunlessDns,
       connInternalDoh,
     ])
@@ -90,16 +107,18 @@ describe('domain-traffic', () => {
         metadata: { host: 'gemini.google.com' },
       }),
       connDirect,
+      connPass,
+      connReject,
       connTunlessDns,
       connInternalDoh,
     ])
 
     const snap = getDomainTrafficSnapshot()
-    expect(snap.entries).toHaveLength(2)
+    expect(snap.entries).toHaveLength(3)
     expect(snap.totalProxyUpload).toBe(250)
     expect(snap.totalProxyDownload).toBe(1200)
-    expect(snap.totalDirectUpload).toBe(50)
-    expect(snap.totalDirectDownload).toBe(200)
+    expect(snap.totalDirectUpload).toBe(60)
+    expect(snap.totalDirectDownload).toBe(220)
 
     const gemini = snap.entries.find((e) => e.domain === 'gemini.google.com')
     expect(gemini).toMatchObject({
@@ -120,6 +139,42 @@ describe('domain-traffic', () => {
       connections: 1,
       lastRoute: 'direct',
       isIp: false,
+    })
+
+    expect(snap.entries.find((e) => e.domain === 'ads.example.com')).toBeUndefined()
+  })
+
+  test('migrates bytes and connection count when sniffHost arrives after initial IP frame', () => {
+    ingestConnectionsSnapshot([
+      makeConn('c-sni', {
+        upload: 120,
+        download: 300,
+        metadata: { host: '', sniffHost: '', destinationIP: '142.251.156.2' },
+      }),
+    ])
+    expect(getDomainTrafficSnapshot().entries).toHaveLength(1)
+    expect(getDomainTrafficSnapshot().entries[0].domain).toBe('142.251.156.2')
+
+    ingestConnectionsSnapshot([
+      makeConn('c-sni', {
+        upload: 500,
+        download: 2000,
+        metadata: {
+          host: '',
+          sniffHost: 'api.github.com',
+          destinationIP: '142.251.156.2',
+        },
+      }),
+    ])
+
+    const snap = getDomainTrafficSnapshot()
+    expect(snap.entries).toHaveLength(1)
+    expect(snap.entries[0]).toMatchObject({
+      domain: 'api.github.com',
+      isIp: false,
+      upload: 500,
+      download: 2000,
+      connections: 1,
     })
   })
 
@@ -152,7 +207,42 @@ describe('domain-traffic', () => {
     })
   })
 
-  test('matches bypass domains cleanly across wildcards, subdomains, and CIDRs', () => {
+  test('merges background lightweight-mode deltas and prunes beyond memory cap', () => {
+    mergeBackgroundDomainTraffic([
+      {
+        domain: 'bg.example.com',
+        isIp: false,
+        upload: 400,
+        download: 900,
+        proxyUpload: 400,
+        proxyDownload: 900,
+        directUpload: 0,
+        directDownload: 0,
+        connections: 2,
+        lastRoute: 'proxy',
+        lastProxy: 'HK-01',
+        lastSeen: Date.now(),
+      },
+    ])
+    expect(getDomainTrafficSnapshot().entries[0]).toMatchObject({
+      domain: 'bg.example.com',
+      upload: 400,
+      download: 900,
+      connections: 2,
+    })
+
+    const bulk = Array.from({ length: 650 }, (_, idx) =>
+      makeConn(`bulk-${idx}`, {
+        upload: idx + 1,
+        download: idx + 1,
+        metadata: { host: `d${idx}.example.org` },
+      }),
+    )
+    ingestConnectionsSnapshot(bulk)
+    expect(getDomainTrafficSnapshot().entries.length).toBeLessThanOrEqual(500)
+  })
+
+  test('matches bypass domains cleanly across wildcards, subdomains, and IP/CIDRs', () => {
     expect(
       isDomainCoveredByBypass('docs.corp.kuaishou.com', ['kuaishou.com']),
     ).toBe(true)
@@ -162,6 +252,16 @@ describe('domain-traffic', () => {
     expect(isDomainCoveredByBypass('notkuaishou.com', ['kuaishou.com'])).toBe(
       false,
     )
-    expect(isDomainCoveredByBypass('10.0.0.1', ['10.0.0.0/8'])).toBe(false)
+    expect(isDomainCoveredByBypass('10.0.0.1', ['10.0.0.0/8'])).toBe(true)
+    expect(isDomainCoveredByBypass('10.20.30.40', ['10.20.30.40/32'])).toBe(
+      true,
+    )
+    expect(isDomainCoveredByBypass('11.0.0.1', ['10.0.0.0/8'])).toBe(false)
+    expect(isDomainCoveredByBypass('2001:db8:abcd::1', ['2001:db8::/32'])).toBe(
+      true,
+    )
+    expect(isDomainCoveredByBypass('2001:db9::1', ['2001:db8::/32'])).toBe(
+      false,
+    )
   })
 })

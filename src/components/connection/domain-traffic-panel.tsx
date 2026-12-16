@@ -11,6 +11,7 @@ import {
   Button,
   Chip,
   LinearProgress,
+  Menu,
   MenuItem,
   Stack,
   Tooltip,
@@ -20,10 +21,11 @@ import {
 } from '@mui/material'
 import { useLockFn } from 'ahooks'
 import dayjs from 'dayjs'
-import { useMemo, useState } from 'react'
+import { type MouseEvent, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { BaseEmpty, BaseStyledSelect } from '@/components/base'
+import { BaseEmpty, BaseStyledSelect, VirtualList } from '@/components/base'
+import { getConnectionRootDomain } from '@/components/connection/connection-rule'
 import { useVerge } from '@/hooks/use-verge'
 import {
   type DomainTrafficEntry,
@@ -31,6 +33,7 @@ import {
   useDomainTraffic,
 } from '@/services/domain-traffic'
 import { showNotice } from '@/services/notice-service'
+import { normalizeBypassEntry } from '@/utils/app-proxy-bypass'
 import getSystem from '@/utils/get-system'
 import parseTraffic from '@/utils/parse-traffic'
 
@@ -42,6 +45,12 @@ type SortKey = 'total' | 'download' | 'upload' | 'connections' | 'recent'
 interface DomainTrafficPanelProps {
   searchText: string
   match: (input: string) => boolean
+}
+
+interface BypassMenuState {
+  anchorEl: HTMLElement
+  exact: string
+  root: string
 }
 
 function getRouteKind(entry: DomainTrafficEntry): 'proxy' | 'direct' | 'mixed' {
@@ -75,7 +84,8 @@ export const DomainTrafficPanel = ({
 
   const [routeFilter, setRouteFilter] = useState<RouteFilter>('all')
   const [sortBy, setSortBy] = useState<SortKey>('total')
-  const [addingDomain, setAddingDomain] = useState<string | null>(null)
+  const [addingTarget, setAddingTarget] = useState<string | null>(null)
+  const [bypassMenu, setBypassMenu] = useState<BypassMenuState | null>(null)
 
   const bypassDomains = useMemo(
     () => (verge?.app_proxy_bypass_domains ?? []).filter(Boolean),
@@ -121,10 +131,17 @@ export const DomainTrafficPanel = ({
     return max || 1
   }, [filteredEntries])
 
-  const handleQuickBypass = useLockFn(async (domain: string) => {
-    if (isDomainCoveredByBypass(domain, bypassDomains)) return
-    setAddingDomain(domain)
-    const nextDomains = [...bypassDomains, domain]
+  const commitBypassEntry = useLockFn(async (rawTarget: string) => {
+    const normalized = normalizeBypassEntry(rawTarget)
+    if (!normalized) return
+    if (
+      bypassDomains.includes(normalized) ||
+      isDomainCoveredByBypass(rawTarget, bypassDomains)
+    ) {
+      return
+    }
+    setAddingTarget(rawTarget)
+    const nextDomains = [...bypassDomains, normalized]
     mutateVerge((prev) => ({
       ...prev,
       app_proxy_bypass_domains: nextDomains,
@@ -132,15 +149,36 @@ export const DomainTrafficPanel = ({
     try {
       await patchVerge({ app_proxy_bypass_domains: nextDomains })
       showNotice.success(
-        t('home.components.appProxyHome.bypassAddedNotice', { name: domain }),
+        t('home.components.appProxyHome.bypassAddedNotice', {
+          name: normalized,
+        }),
       )
     } catch (err) {
       mutateVerge()
       showNotice.error(err)
     } finally {
-      setAddingDomain(null)
+      setAddingTarget(null)
     }
   })
+
+  const handleBypassClick = async (
+    event: MouseEvent<HTMLElement>,
+    item: DomainTrafficEntry,
+  ) => {
+    if (item.isIp) {
+      await commitBypassEntry(item.domain)
+      return
+    }
+    const anchorEl = event.currentTarget
+    const root = await getConnectionRootDomain(item.domain).catch(
+      () => undefined,
+    )
+    if (root && root !== item.domain) {
+      setBypassMenu({ anchorEl, exact: item.domain, root })
+      return
+    }
+    await commitBypassEntry(item.domain)
+  }
 
   const totalProxy = totalProxyUpload + totalProxyDownload
   const totalDirect = totalDirectUpload + totalDirectDownload
@@ -279,29 +317,28 @@ export const DomainTrafficPanel = ({
         </Stack>
       </Box>
 
-      {/* Domain List */}
+      {/* Virtualized Domain List */}
       {filteredEntries.length === 0 ? (
         <Box sx={{ flex: 1, display: 'flex', alignItems: 'center' }}>
           <BaseEmpty textKey="connections.domainStats.empty" />
         </Box>
       ) : (
-        <Box
-          sx={{
+        <VirtualList
+          count={filteredEntries.length}
+          estimateSize={66}
+          style={{
             flex: 1,
             minHeight: 0,
-            overflowY: 'auto',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 0.75,
-            pr: 0.5,
+            borderRadius: '8px',
+            WebkitOverflowScrolling: 'touch',
+            overscrollBehavior: 'contain',
           }}
-        >
-          {filteredEntries.map((item, idx) => {
+          renderItem={(idx) => {
+            const item = filteredEntries[idx]
             const total = item.upload + item.download
             const percent = Math.max(2, Math.round((total / maxTraffic) * 100))
             const kind = getRouteKind(item)
-            const covered =
-              !item.isIp && isDomainCoveredByBypass(item.domain, bypassDomains)
+            const covered = isDomainCoveredByBypass(item.domain, bypassDomains)
 
             const routeColor =
               kind === 'direct'
@@ -320,197 +357,242 @@ export const DomainTrafficPanel = ({
                     : t('connections.domainStats.routeProxy')
 
             return (
-              <Box
-                key={item.domain}
-                sx={{
-                  px: 1.5,
-                  py: 1,
-                  borderRadius: 1.5,
-                  border: 1,
-                  borderColor: 'divider',
-                  bgcolor: isDark
-                    ? alpha('#ffffff', 0.025)
-                    : alpha(theme.palette.background.paper, 0.9),
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 0.75,
-                }}
-              >
+              <Box sx={{ pb: 0.75, pr: 0.5 }}>
                 <Box
                   sx={{
+                    px: 1.5,
+                    py: 1,
+                    borderRadius: 1.5,
+                    border: 1,
+                    borderColor: 'divider',
+                    bgcolor: isDark
+                      ? alpha('#ffffff', 0.025)
+                      : alpha(theme.palette.background.paper, 0.9),
                     display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 1.5,
-                    flexWrap: 'wrap',
+                    flexDirection: 'column',
+                    gap: 0.75,
                   }}
                 >
                   <Box
                     sx={{
                       display: 'flex',
                       alignItems: 'center',
-                      gap: 1,
-                      minWidth: 0,
-                      flex: 1,
+                      justifyContent: 'space-between',
+                      gap: 1.5,
+                      flexWrap: 'wrap',
                     }}
                   >
-                    <Typography
-                      variant="caption"
-                      color="text.secondary"
+                    <Box
                       sx={{
-                        width: 24,
-                        textAlign: 'right',
-                        fontFamily: 'monospace',
-                        flexShrink: 0,
-                      }}
-                    >
-                      {idx + 1}.
-                    </Typography>
-                    <Typography
-                      variant="body2"
-                      noWrap
-                      title={item.domain}
-                      sx={{
-                        fontFamily: 'monospace',
-                        fontWeight: 600,
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 1,
                         minWidth: 0,
+                        flex: 1,
                       }}
                     >
-                      {item.domain}
-                    </Typography>
-                    {item.isIp && (
-                      <Chip
-                        size="small"
-                        label="IP"
-                        variant="outlined"
-                        sx={{ height: 18, fontSize: 10 }}
-                      />
-                    )}
-                    <Chip
-                      size="small"
-                      label={routeLabel}
-                      sx={{
-                        height: 20,
-                        fontSize: 11,
-                        maxWidth: 200,
-                        bgcolor: alpha(routeColor, 0.12),
-                        color: routeColor,
-                        fontWeight: 500,
-                      }}
-                    />
-                  </Box>
-
-                  <Stack
-                    direction="row"
-                    spacing={1.5}
-                    sx={{ alignItems: 'center', flexShrink: 0 }}
-                  >
-                    <Tooltip title={t('shared.labels.uploaded')}>
-                      <Stack
-                        direction="row"
-                        spacing={0.25}
-                        sx={{ alignItems: 'center', color: 'text.secondary' }}
+                      <Typography
+                        variant="caption"
+                        color="text.secondary"
+                        sx={{
+                          width: 24,
+                          textAlign: 'right',
+                          fontFamily: 'monospace',
+                          flexShrink: 0,
+                        }}
                       >
-                        <ArrowUpwardRounded sx={{ fontSize: 14 }} />
-                        <Typography
-                          variant="caption"
-                          sx={{ fontFamily: 'monospace' }}
-                        >
-                          {formatTraffic(item.upload)}
-                        </Typography>
-                      </Stack>
-                    </Tooltip>
-
-                    <Tooltip title={t('shared.labels.downloaded')}>
-                      <Stack
-                        direction="row"
-                        spacing={0.25}
-                        sx={{ alignItems: 'center', color: 'text.secondary' }}
+                        {idx + 1}.
+                      </Typography>
+                      <Typography
+                        variant="body2"
+                        noWrap
+                        title={item.domain}
+                        sx={{
+                          fontFamily: 'monospace',
+                          fontWeight: 600,
+                          minWidth: 0,
+                        }}
                       >
-                        <ArrowDownwardRounded sx={{ fontSize: 14 }} />
-                        <Typography
-                          variant="caption"
-                          sx={{ fontFamily: 'monospace' }}
-                        >
-                          {formatTraffic(item.download)}
-                        </Typography>
-                      </Stack>
-                    </Tooltip>
-
-                    <Typography
-                      variant="body2"
-                      sx={{
-                        fontFamily: 'monospace',
-                        fontWeight: 600,
-                        minWidth: 70,
-                        textAlign: 'right',
-                      }}
-                    >
-                      {formatTraffic(total)}
-                    </Typography>
-
-                    <Typography
-                      variant="caption"
-                      color="text.secondary"
-                      sx={{ minWidth: 54, textAlign: 'right' }}
-                    >
-                      {t('connections.domainStats.connCount', {
-                        count: item.connections,
-                      })}
-                    </Typography>
-
-                    {isMacOS && !item.isIp && (
-                      covered ? (
+                        {item.domain}
+                      </Typography>
+                      {item.isIp && (
                         <Chip
                           size="small"
-                          icon={<CheckCircleOutlineRounded sx={{ fontSize: 14 }} />}
-                          label={t('connections.domainStats.bypassed')}
-                          color="success"
+                          label="IP"
                           variant="outlined"
-                          sx={{ height: 22, fontSize: 11 }}
+                          sx={{ height: 18, fontSize: 10 }}
                         />
-                      ) : kind !== 'direct' ? (
-                        <Button
-                          size="small"
-                          variant="outlined"
-                          color="success"
-                          disabled={addingDomain === item.domain}
-                          startIcon={<AltRouteRounded sx={{ fontSize: 14 }} />}
-                          onClick={() => void handleQuickBypass(item.domain)}
+                      )}
+                      <Chip
+                        size="small"
+                        label={routeLabel}
+                        sx={{
+                          height: 20,
+                          fontSize: 11,
+                          maxWidth: 200,
+                          bgcolor: alpha(routeColor, 0.12),
+                          color: routeColor,
+                          fontWeight: 500,
+                        }}
+                      />
+                    </Box>
+
+                    <Stack
+                      direction="row"
+                      spacing={1.5}
+                      sx={{ alignItems: 'center', flexShrink: 0 }}
+                    >
+                      <Tooltip title={t('shared.labels.uploaded')}>
+                        <Stack
+                          direction="row"
+                          spacing={0.25}
                           sx={{
-                            py: 0.15,
-                            px: 1,
-                            minHeight: 24,
-                            fontSize: 11.5,
-                            textTransform: 'none',
-                            whiteSpace: 'nowrap',
+                            alignItems: 'center',
+                            color: 'text.secondary',
                           }}
                         >
-                          {t('connections.domainStats.addBypass')}
-                        </Button>
-                      ) : null
-                    )}
-                  </Stack>
-                </Box>
+                          <ArrowUpwardRounded sx={{ fontSize: 14 }} />
+                          <Typography
+                            variant="caption"
+                            sx={{ fontFamily: 'monospace' }}
+                          >
+                            {formatTraffic(item.upload)}
+                          </Typography>
+                        </Stack>
+                      </Tooltip>
 
-                <LinearProgress
-                  variant="determinate"
-                  value={percent}
-                  sx={{
-                    height: 4,
-                    borderRadius: 2,
-                    bgcolor: alpha(routeColor, 0.12),
-                    '& .MuiLinearProgress-bar': {
+                      <Tooltip title={t('shared.labels.downloaded')}>
+                        <Stack
+                          direction="row"
+                          spacing={0.25}
+                          sx={{
+                            alignItems: 'center',
+                            color: 'text.secondary',
+                          }}
+                        >
+                          <ArrowDownwardRounded sx={{ fontSize: 14 }} />
+                          <Typography
+                            variant="caption"
+                            sx={{ fontFamily: 'monospace' }}
+                          >
+                            {formatTraffic(item.download)}
+                          </Typography>
+                        </Stack>
+                      </Tooltip>
+
+                      <Typography
+                        variant="body2"
+                        sx={{
+                          fontFamily: 'monospace',
+                          fontWeight: 600,
+                          minWidth: 70,
+                          textAlign: 'right',
+                        }}
+                      >
+                        {formatTraffic(total)}
+                      </Typography>
+
+                      <Typography
+                        variant="caption"
+                        color="text.secondary"
+                        sx={{ minWidth: 54, textAlign: 'right' }}
+                      >
+                        {t('connections.domainStats.connCount', {
+                          count: item.connections,
+                        })}
+                      </Typography>
+
+                      {isMacOS &&
+                        (covered ? (
+                          <Chip
+                            size="small"
+                            icon={
+                              <CheckCircleOutlineRounded
+                                sx={{ fontSize: 14 }}
+                              />
+                            }
+                            label={t('connections.domainStats.bypassed')}
+                            color="success"
+                            variant="outlined"
+                            sx={{ height: 22, fontSize: 11 }}
+                          />
+                        ) : kind !== 'direct' ? (
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            color="success"
+                            disabled={addingTarget === item.domain}
+                            startIcon={
+                              <AltRouteRounded sx={{ fontSize: 14 }} />
+                            }
+                            onClick={(e) => void handleBypassClick(e, item)}
+                            sx={{
+                              py: 0.15,
+                              px: 1,
+                              minHeight: 24,
+                              fontSize: 11.5,
+                              textTransform: 'none',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {t('connections.domainStats.addBypass')}
+                          </Button>
+                        ) : null)}
+                    </Stack>
+                  </Box>
+
+                  <LinearProgress
+                    variant="determinate"
+                    value={percent}
+                    sx={{
+                      height: 4,
                       borderRadius: 2,
-                      bgcolor: routeColor,
-                    },
-                  }}
-                />
+                      bgcolor: alpha(routeColor, 0.12),
+                      '& .MuiLinearProgress-bar': {
+                        borderRadius: 2,
+                        bgcolor: routeColor,
+                      },
+                    }}
+                  />
+                </Box>
               </Box>
             )
-          })}
-        </Box>
+          }}
+        />
       )}
+
+      <Menu
+        anchorEl={bypassMenu?.anchorEl ?? null}
+        open={Boolean(bypassMenu)}
+        onClose={() => setBypassMenu(null)}
+      >
+        {bypassMenu && (
+          <MenuItem
+            onClick={() => {
+              const target = bypassMenu.root
+              setBypassMenu(null)
+              void commitBypassEntry(target)
+            }}
+          >
+            {t('connections.domainStats.bypassRootDomain', {
+              domain: bypassMenu.root,
+            })}
+          </MenuItem>
+        )}
+        {bypassMenu && (
+          <MenuItem
+            onClick={() => {
+              const target = bypassMenu.exact
+              setBypassMenu(null)
+              void commitBypassEntry(target)
+            }}
+          >
+            {t('connections.domainStats.bypassExactHost', {
+              domain: bypassMenu.exact,
+            })}
+          </MenuItem>
+        )}
+      </Menu>
     </Box>
   )
 }

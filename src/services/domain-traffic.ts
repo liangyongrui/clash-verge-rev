@@ -1,7 +1,10 @@
 import { useCallback, useSyncExternalStore } from 'react'
 
+import type { BackgroundDomainTrafficDelta } from '@/services/cmds'
+
 const STORAGE_KEY = 'clash-verge-domain-traffic-v1'
 const MAX_STORED_DOMAINS = 500
+const PRUNE_THRESHOLD = 600
 const PERSIST_DEBOUNCE_MS = 5_000
 const NOTIFY_THROTTLE_MS = 1_000
 
@@ -35,12 +38,16 @@ interface PersistedDomainTraffic {
 }
 
 interface TrackedActiveConn {
+  domain: string
+  isDirect: boolean
   upload: number
   download: number
 }
 
 type Listener = () => void
 
+const IPV4_RE =
+  /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/
 const IPV4_OR_V6_RE = /^(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f:]+:[0-9a-f:]+)$/i
 
 const domainMap = new Map<string, DomainTrafficEntry>()
@@ -53,6 +60,75 @@ let dirty = false
 let persistTimer: ReturnType<typeof setTimeout> | null = null
 let notifyTimer: ReturnType<typeof setTimeout> | null = null
 let lastNotifyAt = 0
+
+function parseIpv4(ip: string): number | null {
+  if (!IPV4_RE.test(ip)) return null
+  const parts = ip.split('.').map((part) => Number.parseInt(part, 10))
+  return (
+    ((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0
+  )
+}
+
+function parseIpv6(ip: string): bigint | null {
+  if (!ip.includes(':') || /[^0-9a-f:]/i.test(ip)) return null
+  const halves = ip.split('::')
+  if (halves.length > 2) return null
+  const left = halves[0] ? halves[0].split(':') : []
+  const right = halves[1] ? halves[1].split(':') : []
+  const groups =
+    halves.length === 1
+      ? left
+      : [...left, ...Array<string>(8 - left.length - right.length).fill('0'), ...right]
+  if (groups.length !== 8) return null
+  let value = 0n
+  for (const group of groups) {
+    if (!/^[0-9a-f]{1,4}$/i.test(group)) return null
+    value = (value << 16n) | BigInt(Number.parseInt(group, 16))
+  }
+  return value
+}
+
+function ipMatchesCidr(ip: string, cidr: string): boolean {
+  const [netStr, prefixStr, extra] = cidr.split('/')
+  if (extra !== undefined || !netStr || !prefixStr || !/^\d+$/.test(prefixStr)) {
+    return false
+  }
+  const prefix = Number.parseInt(prefixStr, 10)
+
+  const ipV4 = parseIpv4(ip)
+  if (ipV4 !== null) {
+    const netV4 = parseIpv4(netStr)
+    if (netV4 === null || prefix < 0 || prefix > 32) return false
+    const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0
+    return ((ipV4 & mask) >>> 0) === ((netV4 & mask) >>> 0)
+  }
+
+  const ipV6 = parseIpv6(ip)
+  if (ipV6 !== null) {
+    const netV6 = parseIpv6(netStr)
+    if (netV6 === null || prefix < 0 || prefix > 128) return false
+    const allOnes = (1n << 128n) - 1n
+    const mask =
+      prefix === 0 ? 0n : (allOnes << BigInt(128 - prefix)) & allOnes
+    return (ipV6 & mask) === (netV6 & mask)
+  }
+
+  return false
+}
+
+function pruneDomainMapIfNeeded() {
+  if (domainMap.size <= PRUNE_THRESHOLD) return
+  const ranked = Array.from(domainMap.values()).sort(
+    (a, b) =>
+      b.upload + b.download - (a.upload + a.download) || b.lastSeen - a.lastSeen,
+  )
+  const keep = new Set(ranked.slice(0, MAX_STORED_DOMAINS).map((e) => e.domain))
+  for (const key of domainMap.keys()) {
+    if (!keep.has(key)) {
+      domainMap.delete(key)
+    }
+  }
+}
 
 function loadPersistedState() {
   if (typeof window === 'undefined') return
@@ -172,6 +248,9 @@ function shouldSkipConnection(conn: IConnectionsItem): boolean {
   const chains = conn.chains || []
   if (chains.includes('__tunless_dns__')) return true
 
+  const outbound = (chains[0] || '').toUpperCase()
+  if (outbound === 'REJECT' || outbound === 'REJECT-DROP') return true
+
   const host = (conn.metadata.host || conn.metadata.sniffHost || '').trim()
   const destIp = (conn.metadata.destinationIP || '').trim()
   const destPort = String(conn.metadata.destinationPort || '')
@@ -200,7 +279,7 @@ export function ingestConnectionsSnapshot(connections: IConnectionsItem[]) {
     const prev = seenActive.get(conn.id)
 
     if (shouldSkipConnection(conn)) {
-      seenActive.set(conn.id, { upload, download })
+      seenActive.set(conn.id, { domain: '', isDirect: false, upload, download })
       continue
     }
 
@@ -211,23 +290,61 @@ export function ingestConnectionsSnapshot(connections: IConnectionsItem[]) {
     const rawIp = (conn.metadata.destinationIP || '').trim().toLowerCase()
     const domain = rawHost || rawIp
     if (!domain) {
-      seenActive.set(conn.id, { upload, download })
+      seenActive.set(conn.id, { domain: '', isDirect: false, upload, download })
       continue
     }
 
     const isIp = !rawHost || IPV4_OR_V6_RE.test(domain)
     const chains = conn.chains || []
     const outbound = chains[0] || ''
-    const isDirect = outbound.toUpperCase() === 'DIRECT'
+    const outboundUpper = outbound.toUpperCase()
+    const isDirect = outboundUpper === 'DIRECT' || outboundUpper === 'PASS'
     const route: 'proxy' | 'direct' = isDirect ? 'direct' : 'proxy'
 
-    const deltaUp = prev ? Math.max(0, upload - prev.upload) : upload
-    const deltaDown = prev ? Math.max(0, download - prev.download) : download
-    const isNewConn = !prev
+    let deltaUp = prev ? Math.max(0, upload - prev.upload) : upload
+    let deltaDown = prev ? Math.max(0, download - prev.download) : download
+    let countNewConn = !prev
 
-    seenActive.set(conn.id, { upload, download })
+    // When TLS/HTTP SNI resolves after an initial IP-only frame, migrate the prior bytes
+    // and connection count from the IP bucket into the resolved domain bucket.
+    if (prev && prev.domain && prev.domain !== domain) {
+      const oldEntry = domainMap.get(prev.domain)
+      if (oldEntry) {
+        oldEntry.upload = Math.max(0, oldEntry.upload - prev.upload)
+        oldEntry.download = Math.max(0, oldEntry.download - prev.download)
+        if (prev.isDirect) {
+          oldEntry.directUpload = Math.max(
+            0,
+            oldEntry.directUpload - prev.upload,
+          )
+          oldEntry.directDownload = Math.max(
+            0,
+            oldEntry.directDownload - prev.download,
+          )
+        } else {
+          oldEntry.proxyUpload = Math.max(0, oldEntry.proxyUpload - prev.upload)
+          oldEntry.proxyDownload = Math.max(
+            0,
+            oldEntry.proxyDownload - prev.download,
+          )
+        }
+        oldEntry.connections = Math.max(0, oldEntry.connections - 1)
+        if (
+          oldEntry.connections === 0 &&
+          oldEntry.upload === 0 &&
+          oldEntry.download === 0
+        ) {
+          domainMap.delete(prev.domain)
+        }
+      }
+      deltaUp = upload
+      deltaDown = download
+      countNewConn = true
+    }
 
-    if (!isNewConn && deltaUp === 0 && deltaDown === 0) {
+    seenActive.set(conn.id, { domain, isDirect, upload, download })
+
+    if (!countNewConn && deltaUp === 0 && deltaDown === 0) {
       continue
     }
 
@@ -250,7 +367,7 @@ export function ingestConnectionsSnapshot(connections: IConnectionsItem[]) {
       domainMap.set(domain, entry)
     }
 
-    if (isNewConn) {
+    if (countNewConn) {
       entry.connections += 1
     }
     entry.upload += deltaUp
@@ -277,10 +394,57 @@ export function ingestConnectionsSnapshot(connections: IConnectionsItem[]) {
   }
 
   if (changed) {
+    pruneDomainMapIfNeeded()
     dirty = true
     scheduleNotify()
     schedulePersist()
   }
+}
+
+export function mergeBackgroundDomainTraffic(
+  deltas: BackgroundDomainTrafficDelta[],
+) {
+  if (deltas.length === 0) return
+
+  for (const delta of deltas) {
+    const domain = delta.domain.trim().toLowerCase().replace(/\.+$/, '')
+    if (!domain) continue
+    let entry = domainMap.get(domain)
+    if (!entry) {
+      entry = {
+        domain,
+        isIp: Boolean(delta.isIp),
+        upload: 0,
+        download: 0,
+        proxyUpload: 0,
+        proxyDownload: 0,
+        directUpload: 0,
+        directDownload: 0,
+        connections: 0,
+        lastRoute: delta.lastRoute === 'direct' ? 'direct' : 'proxy',
+        lastProxy: delta.lastProxy || '',
+        lastSeen: delta.lastSeen || Date.now(),
+      }
+      domainMap.set(domain, entry)
+    }
+    entry.upload += Math.max(0, delta.upload || 0)
+    entry.download += Math.max(0, delta.download || 0)
+    entry.proxyUpload += Math.max(0, delta.proxyUpload || 0)
+    entry.proxyDownload += Math.max(0, delta.proxyDownload || 0)
+    entry.directUpload += Math.max(0, delta.directUpload || 0)
+    entry.directDownload += Math.max(0, delta.directDownload || 0)
+    entry.connections += Math.max(0, delta.connections || 0)
+    if (delta.lastSeen >= entry.lastSeen) {
+      entry.lastSeen = delta.lastSeen
+      entry.lastRoute = delta.lastRoute === 'direct' ? 'direct' : 'proxy'
+      if (delta.lastProxy) entry.lastProxy = delta.lastProxy
+    }
+  }
+
+  pruneDomainMapIfNeeded()
+  dirty = true
+  persistNow()
+  emitListeners()
 }
 
 export function resetDomainTraffic() {
@@ -302,9 +466,27 @@ export function isDomainCoveredByBypass(
 ): boolean {
   const normalized = domain.trim().toLowerCase().replace(/\.+$/, '')
   if (!normalized) return false
+  const isIpTarget =
+    parseIpv4(normalized) !== null || parseIpv6(normalized) !== null
+
   for (const raw of bypassDomains) {
-    const rule = raw.trim().toLowerCase().replace(/^\*\.|^\+\.|^\.+|\.+$/g, '')
-    if (!rule || rule.includes('/')) continue
+    const rule = raw
+      .trim()
+      .toLowerCase()
+      .replace(/^(?:\*\.|\+\.|\.)+/, '')
+      .replace(/\.+$/, '')
+    if (!rule) continue
+
+    if (isIpTarget) {
+      if (rule.includes('/')) {
+        if (ipMatchesCidr(normalized, rule)) return true
+      } else if (rule === normalized) {
+        return true
+      }
+      continue
+    }
+
+    if (rule.includes('/')) continue
     if (normalized === rule || normalized.endsWith(`.${rule}`)) {
       return true
     }

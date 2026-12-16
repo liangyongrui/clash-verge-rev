@@ -2,6 +2,7 @@ pub mod app_proxy;
 pub mod auto_backup;
 pub mod autostart;
 pub mod backup;
+pub mod domain_traffic;
 pub mod hotkey;
 pub mod lightweight;
 pub mod listener;

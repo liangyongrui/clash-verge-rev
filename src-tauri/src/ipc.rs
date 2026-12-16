@@ -98,6 +98,7 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
             cmd::get_app_proxy_status,
             cmd::list_installed_apps,
             cmd::sync_app_proxy,
+            cmd::drain_background_domain_traffic,
         ])
         .error_handling(tauri_specta::ErrorHandlingMode::Throw)
         .dangerously_cast_bigints_to_number()

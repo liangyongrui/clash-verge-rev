@@ -24,11 +24,7 @@
       },
       "title": "首页设置"
     },
-    "title": "首页",
-    "modeSwitch": {
-      "traditional": "传统模式",
-      "appProxy": "应用代理"
-    }
+    "title": "首页"
   },
   "components": {
     "appProxyHome": {
@@ -53,6 +49,12 @@
       "directCnTooltip": "开启后，被代理应用内访问国内网站（geosite:cn）和国内 IP（GEOIP,CN）将自动直连并使用国内 DNS，不再绕道代理节点",
       "directCnEnabledNotice": "已开启国内网站 / IP 自动直连",
       "directCnDisabledNotice": "已关闭国内直连（代理应用将按全部走代理处理）",
+      "preserveProfileRulesLabel": "沿用订阅分流规则",
+      "preserveProfileRulesTooltip": "开启后，在自定义直连与国内直连之后继续沿用订阅原有规则（如广告拦截 REJECT、AI/流媒体分区策略组与 rule-providers）；关闭时全部代理流量走选定出口组",
+      "preserveProfileRulesEnabledNotice": "已开启沿用订阅分流规则",
+      "preserveProfileRulesDisabledNotice": "已切换为单出口组极简分流（自动停用冗余 rule-providers）",
+      "resyncEngine": "重载 Tunless 引擎",
+      "resyncSuccess": "Tunless 引擎已重载",
       "bypassHint": "以下域名或网段在代理应用内强制直连，且保留本机 / 公司 DNS 解析（如公司内网 corp.kuaishou.com、网段 100.64.0.0/10）。",
       "bypassPlaceholder": "输入豁免域名或网段，如 corp.kuaishou.com、kuaishou.com（支持逗号/空格批量添加，回车生效）",
       "bypassEmptyHint": "暂未添加自定义直连域名。开启右上角「国内网站 / IP 直连」后国内网站已自动直连；公司内网域名请在此处添加。",
@@ -68,6 +70,7 @@
       "tunFallbackRunning": "全局 TUN 兜底运行中 · {{mode}}模式",
       "tunModeGlobal": "全局",
       "tunModeRule": "规则",
+      "tunModeDirect": "直连",
       "tunEnabledNotice": "已开启全局 TUN 兜底（应用代理已自动关闭）",
       "tunDisabledNotice": "已关闭全局 TUN"
     },

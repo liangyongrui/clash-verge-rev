@@ -296,6 +296,7 @@
         "addApp": "Search installed apps or enter path",
         "selectedApps": "Proxied Applications ({{count}})",
         "directCn": "Direct CN Sites & IPs",
+        "preserveProfileRules": "Preserve Profile Routing Rules",
         "bypassDomains": "Direct Bypass Domains / CIDRs ({{count}})",
         "addBypass": "Add direct bypass domain or CIDR"
       },
@@ -308,8 +309,9 @@
         "browse": "Browse",
         "pickApp": "Select macOS application or executable to proxy",
         "refresh": "Refresh status",
+        "resync": "Reload Tunless engine",
         "saveAndEnable": "Save & Enable",
-        "saveOnly": "Save List Only"
+        "saveOnly": "Save Settings"
       },
       "messages": {
         "applied": "App Proxy settings applied",

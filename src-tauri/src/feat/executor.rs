@@ -35,6 +35,7 @@ async fn ensure_restart(manager: &CoreManager) -> Result<()> {
         Config::runtime().await.apply();
     }
     result?;
+    crate::core::app_proxy::resync_if_enabled().await;
     Ok(())
 }
 
@@ -132,6 +133,7 @@ pub(super) async fn apply(config_write: &MutexGuard<'_, ()>, patch: Patch<'_>, e
         Patch::Verge { patch, .. } => verge.edit_draft(|draft| draft.patch_config(patch)),
         Patch::Clash(patch) => clash.edit_draft(|draft| draft.patch_config(patch)),
     }
+    let mut clash_config_applied = false;
     let result: Result<()> = async {
         for effect in effects.before_commit.iter().copied() {
             let result = Box::pin(ensure_effect(effect, verge_patch, manager, &update)).await;
@@ -140,6 +142,9 @@ pub(super) async fn apply(config_write: &MutexGuard<'_, ()>, patch: Patch<'_>, e
                 logging_error!(Type::Tray, result);
             } else {
                 result?;
+                if effect == Effect::ClashConfig {
+                    clash_config_applied = true;
+                }
             }
         }
         match patch {
@@ -152,7 +157,23 @@ pub(super) async fn apply(config_write: &MutexGuard<'_, ()>, patch: Patch<'_>, e
     .await;
     if let Err(error) = result {
         transaction.rollback();
-        if !Arc::ptr_eq(&original_runtime, &runtime.data_arc()) {
+        let mut core_restored = false;
+        if clash_config_applied {
+            match manager.update_config_in_patch(&update).await {
+                Ok(()) => {
+                    core_restored = true;
+                    announce(Refresh::Clash);
+                }
+                Err(reload_err) => {
+                    clash_verge_logging::logging!(
+                        warn,
+                        Type::Core,
+                        "Failed to reload rolled-back runtime config after patch failure: {reload_err:#}"
+                    );
+                }
+            }
+        }
+        if !core_restored && !Arc::ptr_eq(&original_runtime, &runtime.data_arc()) {
             announce(Refresh::Clash);
             // The Core already loaded this runtime; restoring its file would only hide that state.
             let runtime_path = crate::utils::dirs::app_home_dir()?.join(crate::constants::files::RUNTIME_CONFIG);
@@ -168,6 +189,16 @@ pub(super) async fn apply(config_write: &MutexGuard<'_, ()>, patch: Patch<'_>, e
         Patch::Verge { patch, .. } => {
             if patch.auto_check_update == Some(false) {
                 SilentUpdater::global().discard_pending().await;
+            }
+            if let Some(bypass) = patch.app_proxy_bypass_domains.as_deref()
+                && crate::core::app_proxy::is_app_proxy_active(&verge.data_arc())
+            {
+                let entries = crate::core::app_proxy::normalize_bypass_entries(bypass);
+                if !entries.is_empty() {
+                    crate::process::AsyncHandler::spawn(move || async move {
+                        crate::core::app_proxy::close_connections_for_bypass(&entries).await;
+                    });
+                }
             }
             if effects.before_commit.contains(&Effect::ClashConfig) {
                 announce(Refresh::Clash);

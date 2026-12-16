@@ -18,6 +18,8 @@ import { useI18n } from '@/hooks/use-i18n'
 import { useVerge } from '@/hooks/use-verge'
 import { useWindowDecorations } from '@/hooks/use-window'
 import { useEventBus } from '@/services/bus'
+import { drainBackgroundDomainTraffic } from '@/services/cmds'
+import { mergeBackgroundDomainTraffic } from '@/services/domain-traffic'
 import { handleNoticeMessage } from '@/services/notice-handlers'
 import { useThemeMode } from '@/services/states'
 import getSystem from '@/utils/get-system'
@@ -123,6 +125,16 @@ const Layout = () => {
   useEventBus(handleNotice)
   usePendingFailures()
   useBackgroundConnectionTracker()
+
+  useEffect(() => {
+    void drainBackgroundDomainTraffic()
+      .then((deltas) => {
+        if (deltas.length > 0) {
+          mergeBackgroundDomainTraffic(deltas)
+        }
+      })
+      .catch(() => {})
+  }, [])
 
   useEffect(() => {
     if (language) {

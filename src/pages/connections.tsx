@@ -88,6 +88,11 @@ const orderFunctionMap = ORDER_OPTIONS.reduce<Record<OrderKey, OrderFunc>>(
 const EMPTY_CONNECTIONS: IConnectionsItem[] = []
 type ConnectionsTab = 'active' | 'closed' | 'domains'
 
+const DomainTrafficCount = () => {
+  const { entries } = useDomainTraffic()
+  return <>{entries.length}</>
+}
+
 const ConnectionsPage = () => {
   const { t } = useTranslation()
   const pageVisible = useVisibility()
@@ -111,7 +116,6 @@ const ConnectionsPage = () => {
   const {
     response: { data: traffic },
   } = useTrafficData({ enabled: pageVisible })
-  const { entries: domainTrafficEntries } = useDomainTraffic()
 
   const [setting, setSetting] = useConnectionSetting()
 
@@ -286,7 +290,7 @@ const ConnectionsPage = () => {
             onClick={() => selectConnectionsType('domains')}
           >
             {t('connections.components.actions.domains')}{' '}
-            {domainTrafficEntries.length}
+            <DomainTrafficCount />
           </Button>
         </ButtonGroup>
         {connectionsType !== 'domains' && !isTableLayout && (

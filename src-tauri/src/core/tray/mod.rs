@@ -79,7 +79,7 @@ impl TrayState {
     async fn get_tray_icon(verge: &IVerge) -> (bool, Cow<'_, [u8]>) {
         #[cfg(target_os = "macos")]
         let kind = {
-            let app_proxy = verge.enable_app_proxy_mode.unwrap_or(false);
+            let app_proxy = crate::core::app_proxy::is_app_proxy_active(verge);
             let tun_mode =
                 verge.enable_tun_mode.unwrap_or(false) && crate::core::runstate::RUN_STATE.state().tun_capable();
             if app_proxy || tun_mode {
@@ -278,7 +278,7 @@ impl Tray {
                             mode: Some(mode),
                             system_proxy_enabled: verge.enable_system_proxy.unwrap_or(false),
                             tun_mode_enabled: verge.enable_tun_mode.unwrap_or(false),
-                            app_proxy_enabled: verge.enable_app_proxy_mode.unwrap_or(false),
+                            app_proxy_enabled: crate::core::app_proxy::is_app_proxy_active(&verge),
                             is_lightweight_mode: is_in_lightweight_mode(),
                             include_proxy_groups,
                         },
@@ -360,7 +360,7 @@ impl Tray {
 
         #[cfg(target_os = "macos")]
         let tooltip = {
-            let app_proxy = verge.enable_app_proxy_mode.unwrap_or(false);
+            let app_proxy = crate::core::app_proxy::is_app_proxy_active(&verge);
             let tun_mode =
                 verge.enable_tun_mode.unwrap_or(false) && crate::core::runstate::RUN_STATE.state().tun_capable();
             let app_proxy_text = clash_verge_i18n::t!("tray.tooltip.appProxy");
@@ -545,7 +545,9 @@ fn create_subcreate_proxy_menu_item(
 
                 let group_items: Vec<CheckMenuItem<Wry>> = all_proxies
                     .iter()
-                    .filter(|proxy_str| proxy_str.as_str() != "__tunless_dns__")
+                    .filter(|proxy_str| {
+                        proxy_str.as_str() != "__tunless_dns__" && proxy_str.as_str() != "__tunless_outbound__"
+                    })
                     .filter_map(|proxy_str| {
                         let is_selected = *proxy_str == now_proxy;
                         let item_id = format!("proxy_{}_{}", group_name, proxy_str);

@@ -1,12 +1,15 @@
-use crate::config::Config;
+use crate::config::{Config, IVerge, MixedPort};
+use crate::core::handle;
 use anyhow::{Context as _, Result, anyhow};
 use clash_verge_logging::{Type, logging};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use tokio::net::TcpStream;
 use tokio::process::Command;
+use tokio::sync::Mutex;
 use tokio::time::{Duration, sleep, timeout};
 
 #[cfg(target_os = "macos")]
@@ -19,6 +22,8 @@ const START_TIMEOUT: Duration = Duration::from_secs(35);
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const UPSTREAM_WAIT_ATTEMPTS: usize = 15;
 const UPSTREAM_WAIT_INTERVAL: Duration = Duration::from_millis(200);
+
+static APP_PROXY_SYNC_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct InstalledAppInfo {
@@ -49,12 +54,21 @@ struct TunlessStatusJson {
     upstream: Option<String>,
 }
 
-pub fn is_supported() -> bool {
+pub const fn is_supported() -> bool {
     cfg!(target_os = "macos")
 }
 
 pub fn is_tunless_installed() -> bool {
     is_supported() && Path::new(TUNLESS_BINARY_PATH).is_file()
+}
+
+pub fn is_app_proxy_active(verge: &IVerge) -> bool {
+    is_supported()
+        && verge.enable_app_proxy_mode.unwrap_or(false)
+        && verge
+            .app_proxy_apps
+            .as_deref()
+            .is_some_and(|list| !normalize_app_entries(list).is_empty())
 }
 
 /// Convert a user-selected entry into a Tunless `--include-process` glob pattern.
@@ -84,11 +98,8 @@ pub fn normalize_bypass_entry(raw: &str) -> Option<String> {
         return None;
     }
 
-    if let Some(rest) = s
-        .strip_prefix("https://")
-        .or_else(|| s.strip_prefix("http://"))
-        .or_else(|| s.strip_prefix("HTTPS://"))
-        .or_else(|| s.strip_prefix("HTTP://"))
+    if let Some((scheme, rest)) = s.split_once("://")
+        && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
     {
         s = rest;
     }
@@ -108,10 +119,10 @@ pub fn normalize_bypass_entry(raw: &str) -> Option<String> {
             && addr.parse::<IpAddr>().is_ok()
     });
 
-    if !is_cidr_candidate {
-        if let Some(idx) = s.find(['/', '?', '#']) {
-            s = &s[..idx];
-        }
+    if !is_cidr_candidate
+        && let Some(idx) = s.find(['/', '?', '#'])
+    {
+        s = &s[..idx];
     }
 
     // Handle bracketed IPv6 like `[2001:db8::1]:443`
@@ -213,41 +224,160 @@ pub fn normalize_app_entries(entries: &[tristr::alias::String]) -> Vec<String> {
     out
 }
 
-pub async fn resolve_upstream_port() -> u16 {
-    let verge_port = Config::verge().await.latest_arc().verge_mixed_port;
-    if let Some(port) = verge_port
-        && port > 0
-    {
-        return port;
+fn ipv4_in_cidr(ip: Ipv4Addr, cidr: &str) -> bool {
+    let Some((net_str, prefix_str)) = cidr.split_once('/') else {
+        return false;
+    };
+    let (Ok(net), Ok(prefix)) = (net_str.parse::<Ipv4Addr>(), prefix_str.parse::<u32>()) else {
+        return false;
+    };
+    if prefix > 32 {
+        return false;
     }
-    let clash_port = Config::clash()
-        .await
-        .latest_arc()
-        .0
-        .get("mixed-port")
-        .and_then(serde_yaml_ng::Value::as_u64)
-        .and_then(|v| u16::try_from(v).ok());
-    clash_port.filter(|&p| p > 0).unwrap_or(7897)
+    let mask = if prefix == 0 { 0u32 } else { u32::MAX << (32 - prefix) };
+    (u32::from(ip) & mask) == (u32::from(net) & mask)
 }
 
-async fn wait_for_upstream_ready(port: u16) {
+fn ipv6_in_cidr(ip: Ipv6Addr, cidr: &str) -> bool {
+    let Some((net_str, prefix_str)) = cidr.split_once('/') else {
+        return false;
+    };
+    let (Ok(net), Ok(prefix)) = (net_str.parse::<Ipv6Addr>(), prefix_str.parse::<u32>()) else {
+        return false;
+    };
+    if prefix > 128 {
+        return false;
+    }
+    let mask = if prefix == 0 {
+        0u128
+    } else {
+        u128::MAX << (128 - prefix)
+    };
+    (u128::from(ip) & mask) == (u128::from(net) & mask)
+}
+
+pub fn connection_matches_bypass(host: &str, dest_ip: &str, entries: &[BypassEntry]) -> bool {
+    let norm_host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let parsed_ip = dest_ip.trim().parse::<IpAddr>().ok();
+    for entry in entries {
+        match entry {
+            BypassEntry::Domain(domain) => {
+                if !norm_host.is_empty()
+                    && (norm_host == *domain
+                        || norm_host
+                            .strip_suffix(domain.as_str())
+                            .is_some_and(|prefix| prefix.ends_with('.')))
+                {
+                    return true;
+                }
+            }
+            BypassEntry::Ipv4Cidr(cidr) => {
+                if let Some(IpAddr::V4(ip)) = parsed_ip
+                    && ipv4_in_cidr(ip, cidr)
+                {
+                    return true;
+                }
+            }
+            BypassEntry::Ipv6Cidr(cidr) => {
+                if let Some(IpAddr::V6(ip)) = parsed_ip
+                    && ipv6_in_cidr(ip, cidr)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Close existing active connections that now match a newly added bypass entry
+/// so long-lived HTTP/2 or WebSocket sessions immediately switch to DIRECT.
+pub async fn close_connections_for_bypass(raw_entries: &[String]) {
+    let classified: Vec<BypassEntry> = raw_entries
+        .iter()
+        .filter_map(|raw| classify_bypass_entry(raw))
+        .collect();
+    if classified.is_empty() {
+        return;
+    }
+
+    let mihomo = handle::Handle::mihomo();
+    let connections = match mihomo.get_connections().await {
+        Ok(conns) => conns,
+        Err(err) => {
+            logging!(
+                debug,
+                Type::Core,
+                "Skipped closing connections for bypass update: {err}"
+            );
+            return;
+        }
+    };
+
+    let targets: Vec<String> = connections
+        .connections
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|conn| {
+            let is_direct = conn
+                .chains
+                .first()
+                .is_some_and(|c| c.eq_ignore_ascii_case("DIRECT"));
+            if is_direct {
+                return false;
+            }
+            let host = if !conn.metadata.host.is_empty() {
+                conn.metadata.host.as_str()
+            } else {
+                conn.metadata.sniff_host.as_str()
+            };
+            connection_matches_bypass(host, &conn.metadata.destination_ip, &classified)
+        })
+        .map(|conn| conn.id)
+        .collect();
+
+    if targets.is_empty() {
+        return;
+    }
+
+    logging!(
+        info,
+        Type::Core,
+        "Closing {} existing proxied connection(s) matching updated bypass rules",
+        targets.len()
+    );
+    futures::future::join_all(targets.into_iter().map(|id| async move {
+        if let Err(err) = mihomo.close_connection(&id).await {
+            logging!(warn, Type::Core, "Failed to close bypassed connection {id}: {err}");
+        }
+    }))
+    .await;
+}
+
+pub async fn resolve_upstream_port() -> u16 {
+    MixedPort::effective().await
+}
+
+async fn wait_for_upstream_ready(port: u16) -> Result<()> {
     let addr = format!("127.0.0.1:{port}");
     for _ in 0..UPSTREAM_WAIT_ATTEMPTS {
         if let Ok(Ok(_)) = timeout(Duration::from_millis(300), TcpStream::connect(&addr)).await {
-            return;
+            return Ok(());
         }
         sleep(UPSTREAM_WAIT_INTERVAL).await;
     }
+    Err(anyhow!(
+        "Mihomo mixed-port {addr} did not become ready in time; cannot start Tunless app proxy"
+    ))
 }
 
 pub async fn get_status() -> AppProxyStatus {
     let verge = Config::verge().await.latest_arc();
-    let enabled = verge.enable_app_proxy_mode.unwrap_or(false);
     let apps = verge
         .app_proxy_apps
         .as_deref()
-        .map(normalize_app_entries)
-        .unwrap_or_default();
+        .map_or_default(normalize_app_entries);
+    let enabled = verge.enable_app_proxy_mode.unwrap_or(false) && !apps.is_empty();
     let target_group = verge
         .app_proxy_group
         .as_deref()
@@ -312,6 +442,11 @@ pub async fn get_status() -> AppProxyStatus {
 }
 
 pub async fn sync_from_config() -> Result<()> {
+    let _guard = APP_PROXY_SYNC_LOCK.lock().await;
+    sync_from_config_locked().await
+}
+
+async fn sync_from_config_locked() -> Result<()> {
     if !is_supported() {
         return Ok(());
     }
@@ -321,17 +456,15 @@ pub async fn sync_from_config() -> Result<()> {
     let apps = verge
         .app_proxy_apps
         .as_deref()
-        .map(normalize_app_entries)
-        .unwrap_or_default();
+        .map_or_default(normalize_app_entries);
     let bypass_entries = verge
         .app_proxy_bypass_domains
         .as_deref()
-        .map(normalize_bypass_entries)
-        .unwrap_or_default();
+        .map_or_default(normalize_bypass_entries);
     drop(verge);
 
     if !enabled || apps.is_empty() {
-        stop_best_effort().await;
+        stop_best_effort_locked().await;
         return Ok(());
     }
 
@@ -343,7 +476,7 @@ pub async fn sync_from_config() -> Result<()> {
 
     let port = resolve_upstream_port().await;
     flush_user_dns_cache().await;
-    wait_for_upstream_ready(port).await;
+    wait_for_upstream_ready(port).await?;
     sleep(Duration::from_millis(300)).await;
 
     let upstream = format!("127.0.0.1:{port}");
@@ -404,6 +537,11 @@ pub async fn sync_from_config() -> Result<()> {
 }
 
 pub async fn stop_best_effort() {
+    let _guard = APP_PROXY_SYNC_LOCK.lock().await;
+    stop_best_effort_locked().await;
+}
+
+async fn stop_best_effort_locked() {
     if !is_tunless_installed() {
         return;
     }
@@ -425,21 +563,68 @@ pub async fn stop_best_effort() {
     }
 }
 
+/// Re-sync Tunless after a core restart, mixed-port change, or macOS network change
+/// if App Proxy mode is active and Tunless is stopped, degraded, or pointing at a stale port.
+pub async fn resync_if_enabled() {
+    if !is_supported() {
+        return;
+    }
+    let verge = Config::verge().await.latest_arc();
+    let active = is_app_proxy_active(&verge);
+    drop(verge);
+
+    if !active {
+        return;
+    }
+
+    let expected_upstream = format!("127.0.0.1:{}", resolve_upstream_port().await);
+    let status = get_status().await;
+    let capture_degraded = status.capture.as_deref().is_some_and(|c| {
+        let lower = c.to_ascii_lowercase();
+        lower.contains("degraded") || lower.contains("paused")
+    });
+    let upstream_matches = status
+        .upstream
+        .as_deref()
+        .is_some_and(|u| u.ends_with(&expected_upstream));
+
+    if !status.running || !upstream_matches || capture_degraded {
+        logging!(
+            info,
+            Type::Core,
+            "Re-syncing Tunless app proxy (running={}, upstream={:?}, expected={})",
+            status.running,
+            status.upstream,
+            expected_upstream
+        );
+        if let Err(err) = sync_from_config().await {
+            logging!(warn, Type::Core, "Failed to re-sync Tunless app proxy: {err:#}");
+        }
+    }
+}
+
 pub async fn sync_on_startup() {
     if !is_supported() {
         return;
     }
     let verge = Config::verge().await.latest_arc();
-    let enabled = verge.enable_app_proxy_mode.unwrap_or(false);
-    let has_apps = verge
-        .app_proxy_apps
-        .as_deref()
-        .is_some_and(|list| !normalize_app_entries(list).is_empty());
+    let active = is_app_proxy_active(&verge);
     drop(verge);
 
-    if enabled && has_apps {
+    if active {
         if let Err(err) = sync_from_config().await {
             logging!(warn, Type::Setup, "Failed to restore Tunless app proxy on startup: {err:#}");
+        }
+    } else if is_tunless_installed() {
+        // Clean up a stale Tunless session left running after a previous crash or force-quit.
+        let status = get_status().await;
+        if status.running {
+            logging!(
+                info,
+                Type::Setup,
+                "App proxy is disabled on startup but Tunless is still running; stopping stale session"
+            );
+            stop_best_effort().await;
         }
     }
 }
@@ -465,13 +650,14 @@ fn collect_apps_from_dir(dir: &Path, depth: u8, out: &mut Vec<InstalledAppInfo>,
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
-        if !file_type.is_dir() {
-            continue;
-        }
         let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
         if file_name.ends_with(".app") {
+            // Follow symlinks for `.app` bundles (e.g. Homebrew Cask / Setapp).
+            if !path.is_dir() {
+                continue;
+            }
             let path_str = path.to_string_lossy().into_owned();
             if seen.insert(path_str.clone()) {
                 let name = file_name.trim_end_matches(".app").to_owned();
@@ -482,7 +668,8 @@ fn collect_apps_from_dir(dir: &Path, depth: u8, out: &mut Vec<InstalledAppInfo>,
                     bundle_id,
                 });
             }
-        } else if depth > 0 && !file_name.starts_with('.') {
+        } else if depth > 0 && file_type.is_dir() && !file_name.starts_with('.') {
+            // Only recurse into real directories to avoid symlink loops.
             collect_apps_from_dir(&path, depth - 1, out, seen);
         }
     }
@@ -491,7 +678,21 @@ fn collect_apps_from_dir(dir: &Path, depth: u8, out: &mut Vec<InstalledAppInfo>,
 #[cfg(target_os = "macos")]
 fn read_bundle_id(app_path: &Path) -> Option<String> {
     let plist_path = app_path.join("Contents").join("Info.plist");
-    let content = std::fs::read_to_string(plist_path).ok()?;
+    let bytes = std::fs::read(&plist_path).ok()?;
+    if bytes.starts_with(b"bplist00") {
+        let output = std::process::Command::new("/usr/bin/plutil")
+            .args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
+            .arg(&plist_path)
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let id = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        return if id.is_empty() { None } else { Some(id) };
+    }
+
+    let content = std::str::from_utf8(&bytes).ok()?;
     let key_idx = content.find("<key>CFBundleIdentifier</key>")?;
     let after_key = &content[key_idx..];
     let start_tag = after_key.find("<string>")? + "<string>".len();
@@ -515,7 +716,7 @@ pub fn list_installed_apps() -> Vec<InstalledAppInfo> {
         for root in roots {
             collect_apps_from_dir(&root, 1, &mut out, &mut seen);
         }
-        out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        out.sort_by_key(|a| a.name.to_lowercase());
         out
     }
     #[cfg(not(target_os = "macos"))]
@@ -526,13 +727,17 @@ pub fn list_installed_apps() -> Vec<InstalledAppInfo> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BypassEntry, classify_bypass_entry, normalize_bypass_entry};
+    use super::{BypassEntry, classify_bypass_entry, connection_matches_bypass, normalize_bypass_entry};
 
     #[test]
     fn normalizes_urls_wildcards_domains_and_cidrs() {
         assert_eq!(
             normalize_bypass_entry("https://Docs.Corp.Kuaishou.com/path?a=1"),
             Some("docs.corp.kuaishou.com".to_owned())
+        );
+        assert_eq!(
+            normalize_bypass_entry("Https://Mixed.Example.com/test"),
+            Some("mixed.example.com".to_owned())
         );
         assert_eq!(
             normalize_bypass_entry("*.corp.kuaishou.com."),
@@ -573,5 +778,22 @@ mod tests {
             classify_bypass_entry("fc00::/7"),
             Some(BypassEntry::Ipv6Cidr("fc00::/7".to_owned()))
         );
+    }
+
+    #[test]
+    fn matches_connections_against_domain_and_cidr_bypass_entries() {
+        let entries = vec![
+            BypassEntry::Domain("kuaishou.com".to_owned()),
+            BypassEntry::Ipv4Cidr("100.64.0.0/10".to_owned()),
+            BypassEntry::Ipv6Cidr("2001:db8::/32".to_owned()),
+        ];
+
+        assert!(connection_matches_bypass("docs.corp.kuaishou.com.", "1.2.3.4", &entries));
+        assert!(connection_matches_bypass("kuaishou.com", "", &entries));
+        assert!(!connection_matches_bypass("notkuaishou.com", "1.2.3.4", &entries));
+        assert!(connection_matches_bypass("", "100.100.1.5", &entries));
+        assert!(!connection_matches_bypass("", "100.128.0.1", &entries));
+        assert!(connection_matches_bypass("", "2001:db8:abcd::1", &entries));
+        assert!(!connection_matches_bypass("", "2001:db9::1", &entries));
     }
 }

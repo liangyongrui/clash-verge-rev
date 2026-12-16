@@ -37,6 +37,8 @@ export interface TranslationResources {
       domainStats: {
         addBypass: string
         bypassed: string
+        bypassExactHost: string
+        bypassRootDomain: string
         connCount: string
         directTotal: string
         empty: string
@@ -121,7 +123,13 @@ export interface TranslationResources {
           noNodes: string
           outboundGroup: string
           outboundNode: string
+          preserveProfileRulesDisabledNotice: string
+          preserveProfileRulesEnabledNotice: string
+          preserveProfileRulesLabel: string
+          preserveProfileRulesTooltip: string
           removedNotice: string
+          resyncEngine: string
+          resyncSuccess: string
           searchPlaceholder: string
           statusDegraded: string
           statusRunning: string
@@ -134,6 +142,7 @@ export interface TranslationResources {
           tunFallbackLabel: string
           tunFallbackRunning: string
           tunFallbackTooltip: string
+          tunModeDirect: string
           tunModeGlobal: string
           tunModeRule: string
           viewAllDomains: string
@@ -275,10 +284,6 @@ export interface TranslationResources {
           networkSettings: string
           proxyMode: string
           trafficStats: string
-        }
-        modeSwitch: {
-          appProxy: string
-          traditional: string
         }
         settings: {
           cards: {
@@ -981,6 +986,7 @@ export interface TranslationResources {
             browse: string
             pickApp: string
             refresh: string
+            resync: string
             saveAndEnable: string
             saveOnly: string
           }
@@ -991,6 +997,7 @@ export interface TranslationResources {
             autoProxyGroup: string
             bypassDomains: string
             directCn: string
+            preserveProfileRules: string
             proxyGroup: string
             selectedApps: string
           }
