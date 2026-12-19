@@ -9,6 +9,7 @@ import {
 import {
   Box,
   Button,
+  ButtonGroup,
   Chip,
   LinearProgress,
   Menu,
@@ -21,15 +22,21 @@ import {
 } from '@mui/material'
 import { useLockFn } from 'ahooks'
 import dayjs from 'dayjs'
-import { type MouseEvent, useMemo, useState } from 'react'
+import { type MouseEvent, useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useSearchParams } from 'react-router'
 
 import { BaseEmpty, BaseStyledSelect, VirtualList } from '@/components/base'
 import { getConnectionRootDomain } from '@/components/connection/connection-rule'
+import { DailyTrafficChart } from '@/components/connection/daily-traffic-chart'
 import { useVerge } from '@/hooks/use-verge'
 import {
   type DomainTrafficEntry,
+  type DomainTrafficRange,
+  getRecentDailySeries,
   isDomainCoveredByBypass,
+  isValidDateKey,
+  selectDomainTrafficByRange,
   useDomainTraffic,
 } from '@/services/domain-traffic'
 import { showNotice } from '@/services/notice-service'
@@ -62,6 +69,16 @@ function getRouteKind(entry: DomainTrafficEntry): 'proxy' | 'direct' | 'mixed' {
   return entry.lastRoute
 }
 
+function parseInitialRange(raw: string | null): DomainTrafficRange {
+  if (raw === 'today' || raw === '7d' || raw === '30d' || raw === 'all') {
+    return raw
+  }
+  if (raw && raw.startsWith('day:') && isValidDateKey(raw.slice(4))) {
+    return raw as DomainTrafficRange
+  }
+  return 'today'
+}
+
 export const DomainTrafficPanel = ({
   searchText,
   match,
@@ -71,21 +88,81 @@ export const DomainTrafficPanel = ({
   const isDark = theme.palette.mode === 'dark'
   const isMacOS = getSystem() === 'macos'
   const { verge, mutateVerge, patchVerge } = useVerge()
+  const [searchParams, setSearchParams] = useSearchParams()
 
-  const {
-    entries,
-    startedAt,
-    totalProxyUpload,
-    totalProxyDownload,
-    totalDirectUpload,
-    totalDirectDownload,
-    reset,
-  } = useDomainTraffic()
+  const snapshot = useDomainTraffic()
+  const { startedAt, todayKey, reset } = snapshot
 
+  const [range, setRange] = useState<DomainTrafficRange>(() =>
+    parseInitialRange(searchParams.get('range')),
+  )
   const [routeFilter, setRouteFilter] = useState<RouteFilter>('all')
   const [sortBy, setSortBy] = useState<SortKey>('total')
   const [addingTarget, setAddingTarget] = useState<string | null>(null)
   const [bypassMenu, setBypassMenu] = useState<BypassMenuState | null>(null)
+  const [resetMenuAnchor, setResetMenuAnchor] = useState<HTMLElement | null>(
+    null,
+  )
+
+  const updateRange = useCallback(
+    (next: DomainTrafficRange) => {
+      setRange(next)
+      setSearchParams(
+        (prev) => {
+          const updated = new URLSearchParams(prev)
+          updated.set('tab', 'domains')
+          updated.set('range', next)
+          return updated
+        },
+        { replace: true },
+      )
+    },
+    [setSearchParams],
+  )
+
+  const rangedView = useMemo(
+    () => selectDomainTrafficByRange(snapshot, range),
+    [snapshot, range],
+  )
+  const entries = rangedView.entries
+  const totalProxyUpload = rangedView.totalProxyUpload
+  const totalProxyDownload = rangedView.totalProxyDownload
+  const totalDirectUpload = rangedView.totalDirectUpload
+  const totalDirectDownload = rangedView.totalDirectDownload
+  const selectedDate = rangedView.selectedDate
+
+  const sevenDaySeries = useMemo(
+    () => getRecentDailySeries(snapshot, 7),
+    [snapshot],
+  )
+  const show30Days = useMemo(() => {
+    if (range === '30d' || range === 'all') return true
+    if (selectedDate && sevenDaySeries.length > 0) {
+      return selectedDate < sevenDaySeries[0].date
+    }
+    return false
+  }, [range, selectedDate, sevenDaySeries])
+
+  const chartSeries = useMemo(
+    () => (show30Days ? getRecentDailySeries(snapshot, 30) : sevenDaySeries),
+    [show30Days, snapshot, sevenDaySeries],
+  )
+
+  const handleSelectChartDate = useCallback(
+    (date: string) => {
+      if (date === todayKey) {
+        updateRange(range === 'today' ? (show30Days ? '30d' : '7d') : 'today')
+        return
+      }
+      const target: DomainTrafficRange = `day:${date}`
+      if (range === target) {
+        updateRange(show30Days ? '30d' : '7d')
+        return
+      }
+      updateRange(target)
+    },
+    [range, updateRange, show30Days, todayKey],
+  )
 
   const bypassDomains = useMemo(
     () => (verge?.app_proxy_bypass_domains ?? []).filter(Boolean),
@@ -182,6 +259,8 @@ export const DomainTrafficPanel = ({
 
   const totalProxy = totalProxyUpload + totalProxyDownload
   const totalDirect = totalDirectUpload + totalDirectDownload
+  const hasAnyData =
+    snapshot.entries.length > 0 || snapshot.daily.length > 0
 
   return (
     <Box
@@ -206,12 +285,142 @@ export const DomainTrafficPanel = ({
             ? alpha('#ffffff', 0.03)
             : alpha(theme.palette.primary.main, 0.025),
           display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 1.25,
+          flexDirection: 'column',
+          gap: 1,
         }}
       >
+        {/* Row 1: Range Switcher + Filters + Reset */}
+        <Box
+          sx={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 1,
+          }}
+        >
+          <Stack
+            direction="row"
+            spacing={0.75}
+            sx={{ alignItems: 'center', flexWrap: 'wrap', rowGap: 0.5 }}
+          >
+            <ButtonGroup size="small" variant="outlined">
+              <Button
+                variant={range === 'today' ? 'contained' : 'outlined'}
+                onClick={() => updateRange('today')}
+                sx={{ px: 1.25, fontSize: 12.5, textTransform: 'none' }}
+              >
+                {t('connections.domainStats.rangeToday')}
+              </Button>
+              <Button
+                variant={range === '7d' ? 'contained' : 'outlined'}
+                onClick={() => updateRange('7d')}
+                sx={{ px: 1.25, fontSize: 12.5, textTransform: 'none' }}
+              >
+                {t('connections.domainStats.range7d')}
+              </Button>
+              <Button
+                variant={range === '30d' ? 'contained' : 'outlined'}
+                onClick={() => updateRange('30d')}
+                sx={{ px: 1.25, fontSize: 12.5, textTransform: 'none' }}
+              >
+                {t('connections.domainStats.range30d')}
+              </Button>
+              <Button
+                variant={range === 'all' ? 'contained' : 'outlined'}
+                onClick={() => updateRange('all')}
+                sx={{ px: 1.25, fontSize: 12.5, textTransform: 'none' }}
+              >
+                {t('connections.domainStats.rangeAll')}
+              </Button>
+            </ButtonGroup>
+
+            {range.startsWith('day:') && (
+              <Chip
+                size="small"
+                color="primary"
+                variant="outlined"
+                label={range.slice(4)}
+                onDelete={() => updateRange(show30Days ? '30d' : '7d')}
+                sx={{ height: 24, fontFamily: 'monospace', fontSize: 12 }}
+              />
+            )}
+          </Stack>
+
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+            <BaseStyledSelect
+              value={routeFilter}
+              onChange={(e) => setRouteFilter(e.target.value as RouteFilter)}
+            >
+              <MenuItem value="all">
+                <span style={{ fontSize: 13 }}>
+                  {t('connections.domainStats.filterAll')}
+                </span>
+              </MenuItem>
+              <MenuItem value="proxy">
+                <span style={{ fontSize: 13 }}>
+                  {t('connections.domainStats.filterProxy')}
+                </span>
+              </MenuItem>
+              <MenuItem value="direct">
+                <span style={{ fontSize: 13 }}>
+                  {t('connections.domainStats.filterDirect')}
+                </span>
+              </MenuItem>
+            </BaseStyledSelect>
+
+            <BaseStyledSelect
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as SortKey)}
+            >
+              <MenuItem value="total">
+                <span style={{ fontSize: 13 }}>
+                  {t('connections.domainStats.sortTotal')}
+                </span>
+              </MenuItem>
+              <MenuItem value="download">
+                <span style={{ fontSize: 13 }}>
+                  {t('connections.domainStats.sortDownload')}
+                </span>
+              </MenuItem>
+              <MenuItem value="upload">
+                <span style={{ fontSize: 13 }}>
+                  {t('connections.domainStats.sortUpload')}
+                </span>
+              </MenuItem>
+              <MenuItem value="connections">
+                <span style={{ fontSize: 13 }}>
+                  {t('connections.domainStats.sortConnections')}
+                </span>
+              </MenuItem>
+              <MenuItem value="recent">
+                <span style={{ fontSize: 13 }}>
+                  {t('connections.domainStats.sortRecent')}
+                </span>
+              </MenuItem>
+            </BaseStyledSelect>
+
+            <Button
+              size="small"
+              variant="outlined"
+              color="warning"
+              disabled={!hasAnyData}
+              startIcon={<DeleteOutlineRounded sx={{ fontSize: 16 }} />}
+              onClick={(e) => {
+                if (selectedDate) {
+                  setResetMenuAnchor(e.currentTarget)
+                } else {
+                  reset()
+                }
+              }}
+              sx={{ textTransform: 'none', whiteSpace: 'nowrap' }}
+            >
+              {t('connections.domainStats.reset')}
+            </Button>
+          </Stack>
+        </Box>
+
+        {/* Row 2: Selected Period Summary Chips */}
         <Stack
           direction="row"
           spacing={1.25}
@@ -244,78 +453,33 @@ export const DomainTrafficPanel = ({
             }}
           />
           <Typography variant="caption" color="text.secondary">
-            {t('connections.domainStats.since', {
-              time: dayjs(startedAt).format('MM-DD HH:mm'),
-            })}
+            {range === 'all'
+              ? t('connections.domainStats.since', {
+                  time: dayjs(startedAt).format('MM-DD HH:mm'),
+                })
+              : range === 'today'
+                ? t('connections.domainStats.scopeTodayLabel', {
+                    date: todayKey,
+                  })
+                : range === '7d'
+                  ? t('connections.domainStats.scopeDaysLabel', { days: 7 })
+                  : range === '30d'
+                    ? t('connections.domainStats.scopeDaysLabel', { days: 30 })
+                    : range.slice(4)}
           </Typography>
         </Stack>
-
-        <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-          <BaseStyledSelect
-            value={routeFilter}
-            onChange={(e) => setRouteFilter(e.target.value as RouteFilter)}
-          >
-            <MenuItem value="all">
-              <span style={{ fontSize: 13 }}>
-                {t('connections.domainStats.filterAll')}
-              </span>
-            </MenuItem>
-            <MenuItem value="proxy">
-              <span style={{ fontSize: 13 }}>
-                {t('connections.domainStats.filterProxy')}
-              </span>
-            </MenuItem>
-            <MenuItem value="direct">
-              <span style={{ fontSize: 13 }}>
-                {t('connections.domainStats.filterDirect')}
-              </span>
-            </MenuItem>
-          </BaseStyledSelect>
-
-          <BaseStyledSelect
-            value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as SortKey)}
-          >
-            <MenuItem value="total">
-              <span style={{ fontSize: 13 }}>
-                {t('connections.domainStats.sortTotal')}
-              </span>
-            </MenuItem>
-            <MenuItem value="download">
-              <span style={{ fontSize: 13 }}>
-                {t('connections.domainStats.sortDownload')}
-              </span>
-            </MenuItem>
-            <MenuItem value="upload">
-              <span style={{ fontSize: 13 }}>
-                {t('connections.domainStats.sortUpload')}
-              </span>
-            </MenuItem>
-            <MenuItem value="connections">
-              <span style={{ fontSize: 13 }}>
-                {t('connections.domainStats.sortConnections')}
-              </span>
-            </MenuItem>
-            <MenuItem value="recent">
-              <span style={{ fontSize: 13 }}>
-                {t('connections.domainStats.sortRecent')}
-              </span>
-            </MenuItem>
-          </BaseStyledSelect>
-
-          <Button
-            size="small"
-            variant="outlined"
-            color="warning"
-            disabled={entries.length === 0}
-            startIcon={<DeleteOutlineRounded sx={{ fontSize: 16 }} />}
-            onClick={reset}
-            sx={{ textTransform: 'none', whiteSpace: 'nowrap' }}
-          >
-            {t('connections.domainStats.reset')}
-          </Button>
-        </Stack>
       </Box>
+
+      {/* Daily Traffic Chart */}
+      <DailyTrafficChart
+        series={chartSeries}
+        todayKey={todayKey}
+        selectedDate={selectedDate}
+        onSelectDate={handleSelectChartDate}
+        title={t('connections.domainStats.dailyChartTitle', {
+          days: show30Days ? 30 : 7,
+        })}
+      />
 
       {/* Virtualized Domain List */}
       {filteredEntries.length === 0 ? (
@@ -560,6 +724,34 @@ export const DomainTrafficPanel = ({
           }}
         />
       )}
+
+      <Menu
+        anchorEl={resetMenuAnchor}
+        open={Boolean(resetMenuAnchor)}
+        onClose={() => setResetMenuAnchor(null)}
+      >
+        {selectedDate && (
+          <MenuItem
+            onClick={() => {
+              const targetDate = selectedDate
+              setResetMenuAnchor(null)
+              reset(targetDate)
+            }}
+          >
+            {t('connections.domainStats.resetSelectedDay', {
+              date: selectedDate,
+            })}
+          </MenuItem>
+        )}
+        <MenuItem
+          onClick={() => {
+            setResetMenuAnchor(null)
+            reset()
+          }}
+        >
+          {t('connections.domainStats.resetAllHistory')}
+        </MenuItem>
+      </Menu>
 
       <Menu
         anchorEl={bypassMenu?.anchorEl ?? null}

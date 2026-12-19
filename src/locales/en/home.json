@@ -65,6 +65,8 @@
       "domainStatsTitle": "Top Domains by Traffic ({{count}})",
       "viewAllDomains": "View All",
       "domainStatsEmpty": "No domain traffic recorded yet. Per-domain upload/download and proxy/direct stats will appear automatically.",
+      "domainStatsRangeEmpty": "No traffic recorded for this period yet. Switch to All for historical totals or click a day bar above.",
+      "switchToAllTraffic": "View all-time traffic",
       "tunFallbackLabel": "Global TUN (Fallback)",
       "tunFallbackTooltip": "System-wide TUN virtual adapter (mutually exclusive with TUN-less App Proxy). Turn on as an emergency fallback using the same outbound node.",
       "tunFallbackRunning": "Global TUN fallback active · {{mode}} mode",

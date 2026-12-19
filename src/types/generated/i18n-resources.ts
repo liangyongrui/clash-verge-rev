@@ -39,17 +39,33 @@ export interface TranslationResources {
         bypassed: string
         bypassExactHost: string
         bypassRootDomain: string
+        clickDayClearHint: string
+        clickDayFilterHint: string
+        clickDayHint: string
         connCount: string
+        dailyChartTitle: string
+        dailyNoTraffic: string
+        dailySummary: string
+        dailyTotalLabel: string
         directTotal: string
         empty: string
         filterAll: string
         filterDirect: string
         filterProxy: string
         proxyTotal: string
+        range30d: string
+        range7d: string
+        rangeAll: string
+        rangeToday: string
         reset: string
+        resetAllHistory: string
+        resetSelectedDay: string
         routeDirect: string
         routeMixed: string
         routeProxy: string
+        scopeAllLabel: string
+        scopeDaysLabel: string
+        scopeTodayLabel: string
         since: string
         sortConnections: string
         sortDownload: string
@@ -118,6 +134,7 @@ export interface TranslationResources {
           directCnLabel: string
           directCnTooltip: string
           domainStatsEmpty: string
+          domainStatsRangeEmpty: string
           domainStatsTitle: string
           emptyHint: string
           noNodes: string
@@ -136,6 +153,7 @@ export interface TranslationResources {
           statusRunningSimple: string
           statusStopped: string
           statusSyncing: string
+          switchToAllTraffic: string
           testDelay: string
           tunDisabledNotice: string
           tunEnabledNotice: string

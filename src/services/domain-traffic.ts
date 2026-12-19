@@ -5,8 +5,14 @@ import type { BackgroundDomainTrafficDelta } from '@/services/cmds'
 const STORAGE_KEY = 'clash-verge-domain-traffic-v1'
 const MAX_STORED_DOMAINS = 500
 const PRUNE_THRESHOLD = 600
+const MAX_DAILY_RETENTION_DAYS = 90
+const MAX_DOMAINS_PER_DAY = 120
+const DAILY_DOMAIN_PRUNE_THRESHOLD = 160
 const PERSIST_DEBOUNCE_MS = 5_000
 const NOTIFY_THROTTLE_MS = 1_000
+const MIDNIGHT_CHECK_INTERVAL_MS = 60_000
+
+const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/
 
 export interface DomainTrafficEntry {
   domain: string
@@ -23,18 +29,71 @@ export interface DomainTrafficEntry {
   lastSeen: number
 }
 
+export interface DailyTrafficSummary {
+  date: string
+  upload: number
+  download: number
+  proxyUpload: number
+  proxyDownload: number
+  directUpload: number
+  directDownload: number
+  connections: number
+  domainCount: number
+  entries: DomainTrafficEntry[]
+}
+
 export interface DomainTrafficSnapshot {
   entries: DomainTrafficEntry[]
   startedAt: number
+  todayKey: string
   totalProxyUpload: number
   totalProxyDownload: number
   totalDirectUpload: number
   totalDirectDownload: number
+  daily: DailyTrafficSummary[]
+}
+
+export type DomainTrafficRange = 'today' | '7d' | '30d' | 'all' | `day:${string}`
+
+export interface DomainTrafficRangeView {
+  entries: DomainTrafficEntry[]
+  totalProxyUpload: number
+  totalProxyDownload: number
+  totalDirectUpload: number
+  totalDirectDownload: number
+  totalConnections: number
+  activeDays: number
+  selectedDate: string | null
+}
+
+interface PersistedDailyBucket {
+  date: string
+  upload: number
+  download: number
+  proxyUpload: number
+  proxyDownload: number
+  directUpload: number
+  directDownload: number
+  connections: number
+  entries: DomainTrafficEntry[]
 }
 
 interface PersistedDomainTraffic {
   startedAt: number
   entries: DomainTrafficEntry[]
+  daily?: PersistedDailyBucket[]
+}
+
+interface InternalDailyBucket {
+  date: string
+  upload: number
+  download: number
+  proxyUpload: number
+  proxyDownload: number
+  directUpload: number
+  directDownload: number
+  connections: number
+  domains: Map<string, DomainTrafficEntry>
 }
 
 interface TrackedActiveConn {
@@ -42,6 +101,9 @@ interface TrackedActiveConn {
   isDirect: boolean
   upload: number
   download: number
+  dayKey: string
+  dayUpload: number
+  dayDownload: number
 }
 
 type Listener = () => void
@@ -51,6 +113,7 @@ const IPV4_RE =
 const IPV4_OR_V6_RE = /^(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f:]+:[0-9a-f:]+)$/i
 
 const domainMap = new Map<string, DomainTrafficEntry>()
+const dailyMap = new Map<string, InternalDailyBucket>()
 const seenActive = new Map<string, TrackedActiveConn>()
 const listeners = new Set<Listener>()
 
@@ -59,7 +122,31 @@ let cachedSnapshot: DomainTrafficSnapshot | null = null
 let dirty = false
 let persistTimer: ReturnType<typeof setTimeout> | null = null
 let notifyTimer: ReturnType<typeof setTimeout> | null = null
+let midnightTimer: ReturnType<typeof setInterval> | null = null
 let lastNotifyAt = 0
+
+export function formatLocalDateKey(timestampMs: number): string {
+  const date = new Date(timestampMs)
+  const y = date.getFullYear()
+  const m = String(date.getMonth() + 1).padStart(2, '0')
+  const d = String(date.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+export function isValidDateKey(value: string | undefined | null): value is string {
+  return typeof value === 'string' && DATE_KEY_RE.test(value)
+}
+
+function parseDateKeyToLocalMidday(dayKey: string): Date {
+  const [y, m, d] = dayKey.split('-').map((n) => Number.parseInt(n, 10))
+  return new Date(y, (m || 1) - 1, d || 1, 12, 0, 0, 0)
+}
+
+function shiftDateKey(dayKey: string, offsetDays: number): string {
+  const dt = parseDateKeyToLocalMidday(dayKey)
+  dt.setDate(dt.getDate() + offsetDays)
+  return formatLocalDateKey(dt.getTime())
+}
 
 function parseIpv4(ip: string): number | null {
   if (!IPV4_RE.test(ip)) return null
@@ -78,7 +165,11 @@ function parseIpv6(ip: string): bigint | null {
   const groups =
     halves.length === 1
       ? left
-      : [...left, ...Array<string>(8 - left.length - right.length).fill('0'), ...right]
+      : [
+          ...left,
+          ...Array<string>(8 - left.length - right.length).fill('0'),
+          ...right,
+        ]
   if (groups.length !== 8) return null
   let value = 0n
   for (const group of groups) {
@@ -116,17 +207,232 @@ function ipMatchesCidr(ip: string, cidr: string): boolean {
   return false
 }
 
-function pruneDomainMapIfNeeded() {
-  if (domainMap.size <= PRUNE_THRESHOLD) return
-  const ranked = Array.from(domainMap.values()).sort(
+function pruneMapEntries(
+  target: Map<string, DomainTrafficEntry>,
+  threshold: number,
+  cap: number,
+) {
+  if (target.size <= threshold) return
+  const ranked = Array.from(target.values()).sort(
     (a, b) =>
       b.upload + b.download - (a.upload + a.download) || b.lastSeen - a.lastSeen,
   )
-  const keep = new Set(ranked.slice(0, MAX_STORED_DOMAINS).map((e) => e.domain))
-  for (const key of domainMap.keys()) {
+  const keep = new Set(ranked.slice(0, cap).map((e) => e.domain))
+  for (const key of target.keys()) {
     if (!keep.has(key)) {
-      domainMap.delete(key)
+      target.delete(key)
     }
+  }
+}
+
+function pruneDailyBucketsIfNeeded(referenceDayKey: string) {
+  if (dailyMap.size <= MAX_DAILY_RETENTION_DAYS) return
+  const cutoffKey = shiftDateKey(referenceDayKey, -(MAX_DAILY_RETENTION_DAYS - 1))
+  for (const dateKey of dailyMap.keys()) {
+    if (dateKey < cutoffKey) {
+      dailyMap.delete(dateKey)
+    }
+  }
+  if (dailyMap.size > MAX_DAILY_RETENTION_DAYS) {
+    const sortedKeys = Array.from(dailyMap.keys()).sort((a, b) =>
+      b.localeCompare(a),
+    )
+    const keep = new Set(sortedKeys.slice(0, MAX_DAILY_RETENTION_DAYS))
+    for (const dateKey of dailyMap.keys()) {
+      if (!keep.has(dateKey)) {
+        dailyMap.delete(dateKey)
+      }
+    }
+  }
+}
+
+function getOrCreateDailyBucket(dayKey: string): InternalDailyBucket {
+  let bucket = dailyMap.get(dayKey)
+  if (!bucket) {
+    bucket = {
+      date: dayKey,
+      upload: 0,
+      download: 0,
+      proxyUpload: 0,
+      proxyDownload: 0,
+      directUpload: 0,
+      directDownload: 0,
+      connections: 0,
+      domains: new Map<string, DomainTrafficEntry>(),
+    }
+    dailyMap.set(dayKey, bucket)
+  }
+  return bucket
+}
+
+function applyEntryDelta(
+  target: Map<string, DomainTrafficEntry>,
+  params: {
+    domain: string
+    isIp: boolean
+    isDirect: boolean
+    route: 'proxy' | 'direct'
+    outbound: string
+    now: number
+    deltaUp: number
+    deltaDown: number
+    countNewConn: boolean
+  },
+) {
+  let entry = target.get(params.domain)
+  if (!entry) {
+    entry = {
+      domain: params.domain,
+      isIp: params.isIp,
+      upload: 0,
+      download: 0,
+      proxyUpload: 0,
+      proxyDownload: 0,
+      directUpload: 0,
+      directDownload: 0,
+      connections: 0,
+      lastRoute: params.route,
+      lastProxy: params.outbound || (params.isDirect ? 'DIRECT' : ''),
+      lastSeen: params.now,
+    }
+    target.set(params.domain, entry)
+  }
+
+  if (params.countNewConn) {
+    entry.connections += 1
+  }
+  entry.upload += params.deltaUp
+  entry.download += params.deltaDown
+  if (params.isDirect) {
+    entry.directUpload += params.deltaUp
+    entry.directDownload += params.deltaDown
+  } else {
+    entry.proxyUpload += params.deltaUp
+    entry.proxyDownload += params.deltaDown
+  }
+  entry.lastRoute = params.route
+  if (params.outbound) {
+    entry.lastProxy = params.outbound
+  }
+  if (params.now >= entry.lastSeen) {
+    entry.lastSeen = params.now
+  }
+}
+
+function subtractFromDomainMap(
+  target: Map<string, DomainTrafficEntry>,
+  domain: string,
+  isDirect: boolean,
+  upload: number,
+  download: number,
+) {
+  const oldEntry = target.get(domain)
+  if (!oldEntry) return
+  oldEntry.upload = Math.max(0, oldEntry.upload - upload)
+  oldEntry.download = Math.max(0, oldEntry.download - download)
+  if (isDirect) {
+    oldEntry.directUpload = Math.max(0, oldEntry.directUpload - upload)
+    oldEntry.directDownload = Math.max(0, oldEntry.directDownload - download)
+  } else {
+    oldEntry.proxyUpload = Math.max(0, oldEntry.proxyUpload - upload)
+    oldEntry.proxyDownload = Math.max(0, oldEntry.proxyDownload - download)
+  }
+  oldEntry.connections = Math.max(0, oldEntry.connections - 1)
+  if (
+    oldEntry.connections === 0 &&
+    oldEntry.upload === 0 &&
+    oldEntry.download === 0
+  ) {
+    target.delete(domain)
+  }
+}
+
+function addDailyDelta(
+  dayKey: string,
+  params: {
+    domain: string
+    isIp: boolean
+    isDirect: boolean
+    route: 'proxy' | 'direct'
+    outbound: string
+    now: number
+    deltaUp: number
+    deltaDown: number
+    countNewConn: boolean
+  },
+) {
+  if (!params.countNewConn && params.deltaUp === 0 && params.deltaDown === 0) {
+    return
+  }
+  const bucket = getOrCreateDailyBucket(dayKey)
+  if (params.countNewConn) {
+    bucket.connections += 1
+  }
+  bucket.upload += params.deltaUp
+  bucket.download += params.deltaDown
+  if (params.isDirect) {
+    bucket.directUpload += params.deltaUp
+    bucket.directDownload += params.deltaDown
+  } else {
+    bucket.proxyUpload += params.deltaUp
+    bucket.proxyDownload += params.deltaDown
+  }
+  applyEntryDelta(bucket.domains, params)
+  pruneMapEntries(
+    bucket.domains,
+    DAILY_DOMAIN_PRUNE_THRESHOLD,
+    MAX_DOMAINS_PER_DAY,
+  )
+}
+
+function subtractDailyDelta(
+  dayKey: string,
+  domain: string,
+  isDirect: boolean,
+  upload: number,
+  download: number,
+) {
+  const bucket = dailyMap.get(dayKey)
+  if (!bucket) return
+  bucket.upload = Math.max(0, bucket.upload - upload)
+  bucket.download = Math.max(0, bucket.download - download)
+  if (isDirect) {
+    bucket.directUpload = Math.max(0, bucket.directUpload - upload)
+    bucket.directDownload = Math.max(0, bucket.directDownload - download)
+  } else {
+    bucket.proxyUpload = Math.max(0, bucket.proxyUpload - upload)
+    bucket.proxyDownload = Math.max(0, bucket.proxyDownload - download)
+  }
+  bucket.connections = Math.max(0, bucket.connections - 1)
+  subtractFromDomainMap(bucket.domains, domain, isDirect, upload, download)
+  if (
+    bucket.connections === 0 &&
+    bucket.upload === 0 &&
+    bucket.download === 0 &&
+    bucket.domains.size === 0
+  ) {
+    dailyMap.delete(dayKey)
+  }
+}
+
+function hydrateDomainEntry(
+  raw: Partial<DomainTrafficEntry>,
+  fallbackSeen: number,
+): DomainTrafficEntry | null {
+  if (!raw || typeof raw.domain !== 'string' || !raw.domain) return null
+  return {
+    domain: raw.domain,
+    isIp: Boolean(raw.isIp),
+    upload: Math.max(0, Number(raw.upload) || 0),
+    download: Math.max(0, Number(raw.download) || 0),
+    proxyUpload: Math.max(0, Number(raw.proxyUpload) || 0),
+    proxyDownload: Math.max(0, Number(raw.proxyDownload) || 0),
+    directUpload: Math.max(0, Number(raw.directUpload) || 0),
+    directDownload: Math.max(0, Number(raw.directDownload) || 0),
+    connections: Math.max(0, Number(raw.connections) || 0),
+    lastRoute: raw.lastRoute === 'direct' ? 'direct' : 'proxy',
+    lastProxy: typeof raw.lastProxy === 'string' ? raw.lastProxy : '',
+    lastSeen: Number(raw.lastSeen) || fallbackSeen,
   }
 }
 
@@ -141,22 +447,37 @@ function loadPersistedState() {
     }
     if (Array.isArray(parsed.entries)) {
       for (const item of parsed.entries) {
-        if (!item || typeof item.domain !== 'string' || !item.domain) continue
-        domainMap.set(item.domain, {
-          domain: item.domain,
-          isIp: Boolean(item.isIp),
-          upload: Number(item.upload) || 0,
-          download: Number(item.download) || 0,
-          proxyUpload: Number(item.proxyUpload) || 0,
-          proxyDownload: Number(item.proxyDownload) || 0,
-          directUpload: Number(item.directUpload) || 0,
-          directDownload: Number(item.directDownload) || 0,
-          connections: Number(item.connections) || 0,
-          lastRoute: item.lastRoute === 'direct' ? 'direct' : 'proxy',
-          lastProxy: typeof item.lastProxy === 'string' ? item.lastProxy : '',
-          lastSeen: Number(item.lastSeen) || startedAt,
+        const entry = hydrateDomainEntry(item, startedAt)
+        if (entry) {
+          domainMap.set(entry.domain, entry)
+        }
+      }
+    }
+    if (Array.isArray(parsed.daily)) {
+      for (const rawDay of parsed.daily) {
+        if (!rawDay || !isValidDateKey(rawDay.date)) continue
+        const domains = new Map<string, DomainTrafficEntry>()
+        if (Array.isArray(rawDay.entries)) {
+          for (const item of rawDay.entries) {
+            const entry = hydrateDomainEntry(item, startedAt)
+            if (entry) {
+              domains.set(entry.domain, entry)
+            }
+          }
+        }
+        dailyMap.set(rawDay.date, {
+          date: rawDay.date,
+          upload: Math.max(0, Number(rawDay.upload) || 0),
+          download: Math.max(0, Number(rawDay.download) || 0),
+          proxyUpload: Math.max(0, Number(rawDay.proxyUpload) || 0),
+          proxyDownload: Math.max(0, Number(rawDay.proxyDownload) || 0),
+          directUpload: Math.max(0, Number(rawDay.directUpload) || 0),
+          directDownload: Math.max(0, Number(rawDay.directDownload) || 0),
+          connections: Math.max(0, Number(rawDay.connections) || 0),
+          domains,
         })
       }
+      pruneDailyBucketsIfNeeded(formatLocalDateKey(Date.now()))
     }
   } catch {
     // Ignore corrupted storage.
@@ -166,11 +487,14 @@ function loadPersistedState() {
 loadPersistedState()
 
 function buildSnapshot(): DomainTrafficSnapshot {
-  if (cachedSnapshot && !dirty) return cachedSnapshot
+  const todayKey = formatLocalDateKey(Date.now())
+  if (cachedSnapshot && !dirty && cachedSnapshot.todayKey === todayKey) {
+    return cachedSnapshot
+  }
 
-  const entries = Array.from(domainMap.values()).sort(
-    (a, b) => b.upload + b.download - (a.upload + a.download),
-  )
+  const entries = Array.from(domainMap.values())
+    .map((item) => ({ ...item }))
+    .sort((a, b) => b.upload + b.download - (a.upload + a.download))
 
   let totalProxyUpload = 0
   let totalProxyDownload = 0
@@ -184,30 +508,81 @@ function buildSnapshot(): DomainTrafficSnapshot {
     totalDirectDownload += item.directDownload
   }
 
+  const daily: DailyTrafficSummary[] = Array.from(dailyMap.values())
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .map((bucket) => {
+      const dayEntries = Array.from(bucket.domains.values())
+        .map((item) => ({ ...item }))
+        .sort((a, b) => b.upload + b.download - (a.upload + a.download))
+      return {
+        date: bucket.date,
+        upload: bucket.upload,
+        download: bucket.download,
+        proxyUpload: bucket.proxyUpload,
+        proxyDownload: bucket.proxyDownload,
+        directUpload: bucket.directUpload,
+        directDownload: bucket.directDownload,
+        connections: bucket.connections,
+        domainCount: dayEntries.length,
+        entries: dayEntries,
+      }
+    })
+
   cachedSnapshot = {
     entries,
     startedAt,
+    todayKey,
     totalProxyUpload,
     totalProxyDownload,
     totalDirectUpload,
     totalDirectDownload,
+    daily,
   }
   dirty = false
   return cachedSnapshot
 }
 
+function buildPersistedPayload(
+  snap: DomainTrafficSnapshot,
+  maxDays: number,
+  maxDomainsPerDay: number,
+): PersistedDomainTraffic {
+  return {
+    startedAt: snap.startedAt,
+    entries: snap.entries.slice(0, MAX_STORED_DOMAINS),
+    daily: snap.daily.slice(0, maxDays).map((day) => ({
+      date: day.date,
+      upload: day.upload,
+      download: day.download,
+      proxyUpload: day.proxyUpload,
+      proxyDownload: day.proxyDownload,
+      directUpload: day.directUpload,
+      directDownload: day.directDownload,
+      connections: day.connections,
+      entries: day.entries.slice(0, maxDomainsPerDay),
+    })),
+  }
+}
+
 function persistNow() {
   persistTimer = null
   if (typeof window === 'undefined') return
+  const snap = buildSnapshot()
   try {
-    const snap = buildSnapshot()
-    const payload: PersistedDomainTraffic = {
-      startedAt: snap.startedAt,
-      entries: snap.entries.slice(0, MAX_STORED_DOMAINS),
-    }
+    const payload = buildPersistedPayload(
+      snap,
+      MAX_DAILY_RETENTION_DAYS,
+      MAX_DOMAINS_PER_DAY,
+    )
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload))
   } catch {
-    // Ignore storage quota errors.
+    // Retry once with compact retention if storage quota is tight.
+    try {
+      const compactPayload = buildPersistedPayload(snap, 30, 60)
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(compactPayload))
+    } catch {
+      // Ignore storage quota errors.
+    }
   }
 }
 
@@ -244,6 +619,18 @@ function scheduleNotify() {
   notifyTimer = window.setTimeout(emitListeners, NOTIFY_THROTTLE_MS - elapsed)
 }
 
+function ensureMidnightWatcher() {
+  if (midnightTimer || typeof window === 'undefined') return
+  midnightTimer = window.setInterval(() => {
+    if (listeners.size === 0) return
+    const currentDay = formatLocalDateKey(Date.now())
+    if (cachedSnapshot && cachedSnapshot.todayKey !== currentDay) {
+      dirty = true
+      emitListeners()
+    }
+  }, MIDNIGHT_CHECK_INTERVAL_MS)
+}
+
 function shouldSkipConnection(conn: IConnectionsItem): boolean {
   const chains = conn.chains || []
   if (chains.includes('__tunless_dns__')) return true
@@ -266,9 +653,12 @@ function shouldSkipConnection(conn: IConnectionsItem): boolean {
   return false
 }
 
-export function ingestConnectionsSnapshot(connections: IConnectionsItem[]) {
+export function ingestConnectionsSnapshot(
+  connections: IConnectionsItem[],
+  now: number = Date.now(),
+) {
   const activeIds = new Set<string>()
-  const now = Date.now()
+  const dayKey = formatLocalDateKey(now)
   let changed = false
 
   for (const conn of connections) {
@@ -279,7 +669,15 @@ export function ingestConnectionsSnapshot(connections: IConnectionsItem[]) {
     const prev = seenActive.get(conn.id)
 
     if (shouldSkipConnection(conn)) {
-      seenActive.set(conn.id, { domain: '', isDirect: false, upload, download })
+      seenActive.set(conn.id, {
+        domain: '',
+        isDirect: false,
+        upload,
+        download,
+        dayKey,
+        dayUpload: 0,
+        dayDownload: 0,
+      })
       continue
     }
 
@@ -290,7 +688,15 @@ export function ingestConnectionsSnapshot(connections: IConnectionsItem[]) {
     const rawIp = (conn.metadata.destinationIP || '').trim().toLowerCase()
     const domain = rawHost || rawIp
     if (!domain) {
-      seenActive.set(conn.id, { domain: '', isDirect: false, upload, download })
+      seenActive.set(conn.id, {
+        domain: '',
+        isDirect: false,
+        upload,
+        download,
+        dayKey,
+        dayUpload: 0,
+        dayDownload: 0,
+      })
       continue
     }
 
@@ -301,89 +707,165 @@ export function ingestConnectionsSnapshot(connections: IConnectionsItem[]) {
     const isDirect = outboundUpper === 'DIRECT' || outboundUpper === 'PASS'
     const route: 'proxy' | 'direct' = isDirect ? 'direct' : 'proxy'
 
-    let deltaUp = prev ? Math.max(0, upload - prev.upload) : upload
-    let deltaDown = prev ? Math.max(0, download - prev.download) : download
-    let countNewConn = !prev
+    const newDeltaUp = prev ? Math.max(0, upload - prev.upload) : upload
+    const newDeltaDown = prev ? Math.max(0, download - prev.download) : download
 
-    // When TLS/HTTP SNI resolves after an initial IP-only frame, migrate the prior bytes
+    // When TLS/HTTP SNI resolves after an initial IP-only frame, migrate prior bytes
     // and connection count from the IP bucket into the resolved domain bucket.
     if (prev && prev.domain && prev.domain !== domain) {
-      const oldEntry = domainMap.get(prev.domain)
-      if (oldEntry) {
-        oldEntry.upload = Math.max(0, oldEntry.upload - prev.upload)
-        oldEntry.download = Math.max(0, oldEntry.download - prev.download)
-        if (prev.isDirect) {
-          oldEntry.directUpload = Math.max(
-            0,
-            oldEntry.directUpload - prev.upload,
-          )
-          oldEntry.directDownload = Math.max(
-            0,
-            oldEntry.directDownload - prev.download,
-          )
-        } else {
-          oldEntry.proxyUpload = Math.max(0, oldEntry.proxyUpload - prev.upload)
-          oldEntry.proxyDownload = Math.max(
-            0,
-            oldEntry.proxyDownload - prev.download,
-          )
+      subtractFromDomainMap(
+        domainMap,
+        prev.domain,
+        prev.isDirect,
+        prev.upload,
+        prev.download,
+      )
+      applyEntryDelta(domainMap, {
+        domain,
+        isIp,
+        isDirect,
+        route,
+        outbound,
+        now,
+        deltaUp: upload,
+        deltaDown: download,
+        countNewConn: true,
+      })
+
+      const migratedDayUp = prev.dayUpload
+      const migratedDayDown = prev.dayDownload
+      if (migratedDayUp > 0 || migratedDayDown > 0) {
+        subtractDailyDelta(
+          prev.dayKey,
+          prev.domain,
+          prev.isDirect,
+          migratedDayUp,
+          migratedDayDown,
+        )
+      }
+
+      if (prev.dayKey === dayKey) {
+        const totalDayUp = migratedDayUp + newDeltaUp
+        const totalDayDown = migratedDayDown + newDeltaDown
+        addDailyDelta(dayKey, {
+          domain,
+          isIp,
+          isDirect,
+          route,
+          outbound,
+          now,
+          deltaUp: totalDayUp,
+          deltaDown: totalDayDown,
+          countNewConn: true,
+        })
+        seenActive.set(conn.id, {
+          domain,
+          isDirect,
+          upload,
+          download,
+          dayKey,
+          dayUpload: totalDayUp,
+          dayDownload: totalDayDown,
+        })
+      } else {
+        if (migratedDayUp > 0 || migratedDayDown > 0) {
+          addDailyDelta(prev.dayKey, {
+            domain,
+            isIp,
+            isDirect: prev.isDirect,
+            route: prev.isDirect ? 'direct' : 'proxy',
+            outbound,
+            now,
+            deltaUp: migratedDayUp,
+            deltaDown: migratedDayDown,
+            countNewConn: true,
+          })
         }
-        oldEntry.connections = Math.max(0, oldEntry.connections - 1)
-        if (
-          oldEntry.connections === 0 &&
-          oldEntry.upload === 0 &&
-          oldEntry.download === 0
-        ) {
-          domainMap.delete(prev.domain)
+        if (newDeltaUp > 0 || newDeltaDown > 0) {
+          addDailyDelta(dayKey, {
+            domain,
+            isIp,
+            isDirect,
+            route,
+            outbound,
+            now,
+            deltaUp: newDeltaUp,
+            deltaDown: newDeltaDown,
+            countNewConn: true,
+          })
+          seenActive.set(conn.id, {
+            domain,
+            isDirect,
+            upload,
+            download,
+            dayKey,
+            dayUpload: newDeltaUp,
+            dayDownload: newDeltaDown,
+          })
+        } else {
+          seenActive.set(conn.id, {
+            domain,
+            isDirect,
+            upload,
+            download,
+            dayKey: prev.dayKey,
+            dayUpload: migratedDayUp,
+            dayDownload: migratedDayDown,
+          })
         }
       }
-      deltaUp = upload
-      deltaDown = download
-      countNewConn = true
-    }
-
-    seenActive.set(conn.id, { domain, isDirect, upload, download })
-
-    if (!countNewConn && deltaUp === 0 && deltaDown === 0) {
+      changed = true
       continue
     }
 
-    let entry = domainMap.get(domain)
-    if (!entry) {
-      entry = {
-        domain,
-        isIp,
-        upload: 0,
-        download: 0,
-        proxyUpload: 0,
-        proxyDownload: 0,
-        directUpload: 0,
-        directDownload: 0,
-        connections: 0,
-        lastRoute: route,
-        lastProxy: outbound || (isDirect ? 'DIRECT' : ''),
-        lastSeen: now,
-      }
-      domainMap.set(domain, entry)
+    const isNewConn = !prev
+    const rolledDay = Boolean(prev && prev.dayKey !== dayKey)
+
+    if (!isNewConn && newDeltaUp === 0 && newDeltaDown === 0) {
+      continue
     }
 
-    if (countNewConn) {
-      entry.connections += 1
-    }
-    entry.upload += deltaUp
-    entry.download += deltaDown
-    if (isDirect) {
-      entry.directUpload += deltaUp
-      entry.directDownload += deltaDown
-    } else {
-      entry.proxyUpload += deltaUp
-      entry.proxyDownload += deltaDown
-    }
-    entry.lastRoute = route
-    if (outbound) {
-      entry.lastProxy = outbound
-    }
-    entry.lastSeen = now
+    applyEntryDelta(domainMap, {
+      domain,
+      isIp,
+      isDirect,
+      route,
+      outbound,
+      now,
+      deltaUp: newDeltaUp,
+      deltaDown: newDeltaDown,
+      countNewConn: isNewConn,
+    })
+
+    const countNewConnForDay = isNewConn || rolledDay
+    const nextDayUp = countNewConnForDay
+      ? newDeltaUp
+      : (prev?.dayUpload ?? 0) + newDeltaUp
+    const nextDayDown = countNewConnForDay
+      ? newDeltaDown
+      : (prev?.dayDownload ?? 0) + newDeltaDown
+
+    addDailyDelta(dayKey, {
+      domain,
+      isIp,
+      isDirect,
+      route,
+      outbound,
+      now,
+      deltaUp: newDeltaUp,
+      deltaDown: newDeltaDown,
+      countNewConn: countNewConnForDay,
+    })
+
+    seenActive.set(conn.id, {
+      domain,
+      isDirect,
+      upload,
+      download,
+      dayKey,
+      dayUpload: nextDayUp,
+      dayDownload: nextDayDown,
+    })
     changed = true
   }
 
@@ -394,7 +876,8 @@ export function ingestConnectionsSnapshot(connections: IConnectionsItem[]) {
   }
 
   if (changed) {
-    pruneDomainMapIfNeeded()
+    pruneMapEntries(domainMap, PRUNE_THRESHOLD, MAX_STORED_DOMAINS)
+    pruneDailyBucketsIfNeeded(dayKey)
     dirty = true
     scheduleNotify()
     schedulePersist()
@@ -406,50 +889,107 @@ export function mergeBackgroundDomainTraffic(
 ) {
   if (deltas.length === 0) return
 
+  let latestDayKey = formatLocalDateKey(Date.now())
+
   for (const delta of deltas) {
     const domain = delta.domain.trim().toLowerCase().replace(/\.+$/, '')
     if (!domain) continue
-    let entry = domainMap.get(domain)
-    if (!entry) {
-      entry = {
-        domain,
-        isIp: Boolean(delta.isIp),
-        upload: 0,
-        download: 0,
-        proxyUpload: 0,
-        proxyDownload: 0,
-        directUpload: 0,
-        directDownload: 0,
-        connections: 0,
-        lastRoute: delta.lastRoute === 'direct' ? 'direct' : 'proxy',
-        lastProxy: delta.lastProxy || '',
-        lastSeen: delta.lastSeen || Date.now(),
+
+    const upload = Math.max(0, delta.upload || 0)
+    const download = Math.max(0, delta.download || 0)
+    const proxyUpload = Math.max(0, delta.proxyUpload || 0)
+    const proxyDownload = Math.max(0, delta.proxyDownload || 0)
+    const directUpload = Math.max(0, delta.directUpload || 0)
+    const directDownload = Math.max(0, delta.directDownload || 0)
+    const connections = Math.max(0, delta.connections || 0)
+    const lastRoute: 'proxy' | 'direct' =
+      delta.lastRoute === 'direct' ? 'direct' : 'proxy'
+    const lastProxy = delta.lastProxy || ''
+    const lastSeen = delta.lastSeen || Date.now()
+    const dayKey = isValidDateKey(delta.date)
+      ? delta.date
+      : formatLocalDateKey(lastSeen)
+    if (dayKey > latestDayKey) {
+      latestDayKey = dayKey
+    }
+
+    const mergeInto = (target: Map<string, DomainTrafficEntry>) => {
+      let entry = target.get(domain)
+      if (!entry) {
+        entry = {
+          domain,
+          isIp: Boolean(delta.isIp),
+          upload: 0,
+          download: 0,
+          proxyUpload: 0,
+          proxyDownload: 0,
+          directUpload: 0,
+          directDownload: 0,
+          connections: 0,
+          lastRoute,
+          lastProxy,
+          lastSeen,
+        }
+        target.set(domain, entry)
       }
-      domainMap.set(domain, entry)
+      entry.upload += upload
+      entry.download += download
+      entry.proxyUpload += proxyUpload
+      entry.proxyDownload += proxyDownload
+      entry.directUpload += directUpload
+      entry.directDownload += directDownload
+      entry.connections += connections
+      if (lastSeen >= entry.lastSeen) {
+        entry.lastSeen = lastSeen
+        entry.lastRoute = lastRoute
+        if (lastProxy) entry.lastProxy = lastProxy
+      }
     }
-    entry.upload += Math.max(0, delta.upload || 0)
-    entry.download += Math.max(0, delta.download || 0)
-    entry.proxyUpload += Math.max(0, delta.proxyUpload || 0)
-    entry.proxyDownload += Math.max(0, delta.proxyDownload || 0)
-    entry.directUpload += Math.max(0, delta.directUpload || 0)
-    entry.directDownload += Math.max(0, delta.directDownload || 0)
-    entry.connections += Math.max(0, delta.connections || 0)
-    if (delta.lastSeen >= entry.lastSeen) {
-      entry.lastSeen = delta.lastSeen
-      entry.lastRoute = delta.lastRoute === 'direct' ? 'direct' : 'proxy'
-      if (delta.lastProxy) entry.lastProxy = delta.lastProxy
-    }
+
+    mergeInto(domainMap)
+
+    const bucket = getOrCreateDailyBucket(dayKey)
+    bucket.upload += upload
+    bucket.download += download
+    bucket.proxyUpload += proxyUpload
+    bucket.proxyDownload += proxyDownload
+    bucket.directUpload += directUpload
+    bucket.directDownload += directDownload
+    bucket.connections += connections
+    mergeInto(bucket.domains)
+    pruneMapEntries(
+      bucket.domains,
+      DAILY_DOMAIN_PRUNE_THRESHOLD,
+      MAX_DOMAINS_PER_DAY,
+    )
   }
 
-  pruneDomainMapIfNeeded()
+  pruneMapEntries(domainMap, PRUNE_THRESHOLD, MAX_STORED_DOMAINS)
+  pruneDailyBucketsIfNeeded(latestDayKey)
   dirty = true
   persistNow()
   emitListeners()
 }
 
-export function resetDomainTraffic() {
-  domainMap.clear()
-  startedAt = Date.now()
+export function resetDomainTraffic(dayKey?: string) {
+  if (dayKey && isValidDateKey(dayKey)) {
+    dailyMap.delete(dayKey)
+    for (const active of seenActive.values()) {
+      if (active.dayKey === dayKey) {
+        active.dayUpload = 0
+        active.dayDownload = 0
+      }
+    }
+  } else {
+    domainMap.clear()
+    dailyMap.clear()
+    for (const active of seenActive.values()) {
+      active.dayUpload = 0
+      active.dayDownload = 0
+    }
+    startedAt = Date.now()
+  }
+
   dirty = true
   cachedSnapshot = null
   if (persistTimer && typeof window !== 'undefined') {
@@ -458,6 +998,150 @@ export function resetDomainTraffic() {
   }
   persistNow()
   emitListeners()
+}
+
+export function getRecentDailySeries(
+  snapshot: DomainTrafficSnapshot,
+  days: number,
+  anchorDateKey: string = snapshot.todayKey,
+): DailyTrafficSummary[] {
+  const clampedDays = Math.max(1, Math.min(MAX_DAILY_RETENTION_DAYS, days))
+  const byDate = new Map<string, DailyTrafficSummary>()
+  for (const item of snapshot.daily) {
+    byDate.set(item.date, item)
+  }
+
+  const series: DailyTrafficSummary[] = []
+  for (let offset = clampedDays - 1; offset >= 0; offset -= 1) {
+    const dateKey = shiftDateKey(anchorDateKey, -offset)
+    const existing = byDate.get(dateKey)
+    if (existing) {
+      series.push(existing)
+    } else {
+      series.push({
+        date: dateKey,
+        upload: 0,
+        download: 0,
+        proxyUpload: 0,
+        proxyDownload: 0,
+        directUpload: 0,
+        directDownload: 0,
+        connections: 0,
+        domainCount: 0,
+        entries: [],
+      })
+    }
+  }
+  return series
+}
+
+export function selectDomainTrafficByRange(
+  snapshot: DomainTrafficSnapshot,
+  range: DomainTrafficRange,
+  anchorDateKey: string = snapshot.todayKey,
+): DomainTrafficRangeView {
+  if (range === 'all') {
+    let totalConnections = 0
+    for (const item of snapshot.entries) {
+      totalConnections += item.connections
+    }
+    return {
+      entries: snapshot.entries,
+      totalProxyUpload: snapshot.totalProxyUpload,
+      totalProxyDownload: snapshot.totalProxyDownload,
+      totalDirectUpload: snapshot.totalDirectUpload,
+      totalDirectDownload: snapshot.totalDirectDownload,
+      totalConnections,
+      activeDays: snapshot.daily.length,
+      selectedDate: null,
+    }
+  }
+
+  if (range === 'today' || range.startsWith('day:')) {
+    const targetDate =
+      range === 'today' ? anchorDateKey : range.slice('day:'.length)
+    const found = snapshot.daily.find((d) => d.date === targetDate)
+    if (!found) {
+      return {
+        entries: [],
+        totalProxyUpload: 0,
+        totalProxyDownload: 0,
+        totalDirectUpload: 0,
+        totalDirectDownload: 0,
+        totalConnections: 0,
+        activeDays: 0,
+        selectedDate: targetDate,
+      }
+    }
+    return {
+      entries: found.entries,
+      totalProxyUpload: found.proxyUpload,
+      totalProxyDownload: found.proxyDownload,
+      totalDirectUpload: found.directUpload,
+      totalDirectDownload: found.directDownload,
+      totalConnections: found.connections,
+      activeDays: 1,
+      selectedDate: targetDate,
+    }
+  }
+
+  const windowDays = range === '7d' ? 7 : 30
+  const cutoffKey = shiftDateKey(anchorDateKey, -(windowDays - 1))
+  const aggregated = new Map<string, DomainTrafficEntry>()
+
+  let totalProxyUpload = 0
+  let totalProxyDownload = 0
+  let totalDirectUpload = 0
+  let totalDirectDownload = 0
+  let totalConnections = 0
+  let activeDays = 0
+
+  for (const day of snapshot.daily) {
+    if (day.date < cutoffKey || day.date > anchorDateKey) continue
+    if (day.upload + day.download > 0 || day.connections > 0) {
+      activeDays += 1
+    }
+    totalProxyUpload += day.proxyUpload
+    totalProxyDownload += day.proxyDownload
+    totalDirectUpload += day.directUpload
+    totalDirectDownload += day.directDownload
+    totalConnections += day.connections
+
+    for (const item of day.entries) {
+      const existing = aggregated.get(item.domain)
+      if (!existing) {
+        aggregated.set(item.domain, { ...item })
+      } else {
+        existing.upload += item.upload
+        existing.download += item.download
+        existing.proxyUpload += item.proxyUpload
+        existing.proxyDownload += item.proxyDownload
+        existing.directUpload += item.directUpload
+        existing.directDownload += item.directDownload
+        existing.connections += item.connections
+        if (item.lastSeen >= existing.lastSeen) {
+          existing.lastSeen = item.lastSeen
+          existing.lastRoute = item.lastRoute
+          if (item.lastProxy) existing.lastProxy = item.lastProxy
+        }
+      }
+    }
+  }
+
+  const entries = Array.from(aggregated.values()).sort(
+    (a, b) => b.upload + b.download - (a.upload + a.download),
+  )
+
+  return {
+    entries,
+    totalProxyUpload,
+    totalProxyDownload,
+    totalDirectUpload,
+    totalDirectDownload,
+    totalConnections,
+    activeDays,
+    selectedDate: null,
+  }
 }
 
 export function isDomainCoveredByBypass(
@@ -496,6 +1180,7 @@ export function isDomainCoveredByBypass(
 
 const subscribe = (listener: Listener) => {
   listeners.add(listener)
+  ensureMidnightWatcher()
   return () => {
     listeners.delete(listener)
   }
@@ -509,8 +1194,8 @@ export function useDomainTraffic() {
     getDomainTrafficSnapshot,
     getDomainTrafficSnapshot,
   )
-  const reset = useCallback(() => {
-    resetDomainTraffic()
+  const reset = useCallback((dayKey?: string) => {
+    resetDomainTraffic(dayKey)
   }, [])
 
   return {

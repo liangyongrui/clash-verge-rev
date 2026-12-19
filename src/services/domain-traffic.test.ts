@@ -1,11 +1,14 @@
 import { beforeEach, describe, expect, test } from 'vitest'
 
 import {
+  formatLocalDateKey,
   getDomainTrafficSnapshot,
+  getRecentDailySeries,
   ingestConnectionsSnapshot,
   isDomainCoveredByBypass,
   mergeBackgroundDomainTraffic,
   resetDomainTraffic,
+  selectDomainTrafficByRange,
 } from './domain-traffic'
 
 const makeConn = (
@@ -210,6 +213,7 @@ describe('domain-traffic', () => {
   test('merges background lightweight-mode deltas and prunes beyond memory cap', () => {
     mergeBackgroundDomainTraffic([
       {
+        date: '2026-12-19',
         domain: 'bg.example.com',
         isIp: false,
         upload: 400,
@@ -224,10 +228,20 @@ describe('domain-traffic', () => {
         lastSeen: Date.now(),
       },
     ])
-    expect(getDomainTrafficSnapshot().entries[0]).toMatchObject({
+    const afterBg = getDomainTrafficSnapshot()
+    expect(afterBg.entries[0]).toMatchObject({
       domain: 'bg.example.com',
       upload: 400,
       download: 900,
+      connections: 2,
+    })
+    const dayBucket = afterBg.daily.find((d) => d.date === '2026-12-19')
+    expect(dayBucket).toMatchObject({
+      date: '2026-12-19',
+      upload: 400,
+      download: 900,
+      proxyUpload: 400,
+      proxyDownload: 900,
       connections: 2,
     })
 
@@ -240,6 +254,169 @@ describe('domain-traffic', () => {
     )
     ingestConnectionsSnapshot(bulk)
     expect(getDomainTrafficSnapshot().entries.length).toBeLessThanOrEqual(500)
+  })
+
+  test('tracks per-day traffic across midnight rollover, range aggregation, and single-day reset', () => {
+    const day1Ts = new Date(2026, 11, 18, 23, 55, 0).getTime()
+    const day2IdleTs = new Date(2026, 11, 19, 0, 1, 0).getTime()
+    const day2ActiveTs = new Date(2026, 11, 19, 0, 5, 0).getTime()
+    const day1Key = formatLocalDateKey(day1Ts)
+    const day2Key = formatLocalDateKey(day2ActiveTs)
+
+    // Day 1: long-lived proxy connection + direct connection
+    ingestConnectionsSnapshot(
+      [
+        makeConn('long-1', {
+          upload: 1000,
+          download: 3000,
+          metadata: { host: 'api.example.com' },
+        }),
+        makeConn('direct-1', {
+          upload: 100,
+          download: 200,
+          chains: ['DIRECT'],
+          metadata: { host: 'cdn.example.cn' },
+        }),
+      ],
+      day1Ts,
+    )
+
+    // Day 2 idle tick: zero new bytes should not create an empty Day 2 record
+    ingestConnectionsSnapshot(
+      [
+        makeConn('long-1', {
+          upload: 1000,
+          download: 3000,
+          metadata: { host: 'api.example.com' },
+        }),
+      ],
+      day2IdleTs,
+    )
+    expect(
+      getDomainTrafficSnapshot().daily.find((d) => d.date === day2Key),
+    ).toBeUndefined()
+
+    // Day 2 active tick: only new bytes accrue to Day 2
+    ingestConnectionsSnapshot(
+      [
+        makeConn('long-1', {
+          upload: 1400,
+          download: 4500,
+          metadata: { host: 'api.example.com' },
+        }),
+        makeConn('new-2', {
+          upload: 50,
+          download: 150,
+          chains: ['DIRECT'],
+          metadata: { host: 'static.example.cn' },
+        }),
+      ],
+      day2ActiveTs,
+    )
+
+    const snap = getDomainTrafficSnapshot()
+    const day1View = selectDomainTrafficByRange(snap, `day:${day1Key}`, day2Key)
+    expect(day1View.totalProxyUpload).toBe(1000)
+    expect(day1View.totalProxyDownload).toBe(3000)
+    expect(day1View.totalDirectUpload).toBe(100)
+    expect(day1View.totalDirectDownload).toBe(200)
+    expect(day1View.entries).toHaveLength(2)
+
+    const todayView = selectDomainTrafficByRange(snap, 'today', day2Key)
+    expect(todayView.selectedDate).toBe(day2Key)
+    expect(todayView.totalProxyUpload).toBe(400)
+    expect(todayView.totalProxyDownload).toBe(1500)
+    expect(todayView.totalDirectUpload).toBe(50)
+    expect(todayView.totalDirectDownload).toBe(150)
+    expect(
+      todayView.entries.find((e) => e.domain === 'api.example.com'),
+    ).toMatchObject({
+      upload: 400,
+      download: 1500,
+      connections: 1,
+    })
+
+    const sevenDayView = selectDomainTrafficByRange(snap, '7d', day2Key)
+    expect(sevenDayView.activeDays).toBe(2)
+    expect(sevenDayView.totalProxyUpload).toBe(1400)
+    expect(sevenDayView.totalProxyDownload).toBe(4500)
+    expect(sevenDayView.totalDirectUpload).toBe(150)
+    expect(sevenDayView.totalDirectDownload).toBe(350)
+    expect(
+      sevenDayView.entries.find((e) => e.domain === 'api.example.com'),
+    ).toMatchObject({
+      upload: 1400,
+      download: 4500,
+    })
+
+    // Continuous 7-day chronological series fills missing days with zero
+    const series = getRecentDailySeries(snap, 7, day2Key)
+    expect(series).toHaveLength(7)
+    expect(series[0].date).toBe('2026-12-13')
+    expect(series[5].date).toBe(day1Key)
+    expect(series[6].date).toBe(day2Key)
+    expect(series[0].upload + series[0].download).toBe(0)
+    expect(series[5].upload + series[5].download).toBe(4300)
+    expect(series[6].upload + series[6].download).toBe(2100)
+
+    // Single-day reset clears only Day 1 while preserving Day 2 and all-time entries
+    resetDomainTraffic(day1Key)
+    const afterDayReset = getDomainTrafficSnapshot()
+    expect(
+      selectDomainTrafficByRange(afterDayReset, `day:${day1Key}`, day2Key)
+        .entries,
+    ).toHaveLength(0)
+    expect(
+      selectDomainTrafficByRange(afterDayReset, 'today', day2Key)
+        .totalProxyDownload,
+    ).toBe(1500)
+    expect(afterDayReset.totalProxyDownload).toBe(4500)
+  })
+
+  test('migrates same-day SNI cleanly in both all-time and daily buckets', () => {
+    const ts1 = new Date(2026, 11, 19, 10, 0, 0).getTime()
+    const ts2 = new Date(2026, 11, 19, 10, 0, 2).getTime()
+    const dayKey = formatLocalDateKey(ts1)
+
+    ingestConnectionsSnapshot(
+      [
+        makeConn('sni-day', {
+          upload: 120,
+          download: 300,
+          metadata: { host: '', sniffHost: '', destinationIP: '142.251.156.2' },
+        }),
+      ],
+      ts1,
+    )
+    ingestConnectionsSnapshot(
+      [
+        makeConn('sni-day', {
+          upload: 500,
+          download: 2000,
+          metadata: {
+            host: '',
+            sniffHost: 'resolved.example.com',
+            destinationIP: '142.251.156.2',
+          },
+        }),
+      ],
+      ts2,
+    )
+
+    const dayView = selectDomainTrafficByRange(
+      getDomainTrafficSnapshot(),
+      `day:${dayKey}`,
+      dayKey,
+    )
+    expect(dayView.entries).toHaveLength(1)
+    expect(dayView.entries[0]).toMatchObject({
+      domain: 'resolved.example.com',
+      upload: 500,
+      download: 2000,
+      connections: 1,
+    })
+    expect(dayView.totalProxyUpload).toBe(500)
+    expect(dayView.totalProxyDownload).toBe(2000)
   })
 
   test('matches bypass domains cleanly across wildcards, subdomains, and IP/CIDRs', () => {

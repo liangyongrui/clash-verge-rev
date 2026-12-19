@@ -65,6 +65,8 @@
       "domainStatsTitle": "域名流量排行（{{count}}）",
       "viewAllDomains": "查看全部",
       "domainStatsEmpty": "暂无域名流量记录，开启应用代理后将自动按域名统计流量与代理/直连分布",
+      "domainStatsRangeEmpty": "所选时段暂无新的流量记录（可切换「全部」查看历史累计，或点击上方柱状图查看指定日期）",
+      "switchToAllTraffic": "查看全部历史累计",
       "tunFallbackLabel": "全局 TUN（应急兜底）",
       "tunFallbackTooltip": "通过虚拟网卡接管全机流量（与无 TUN 应用代理互斥）。当某个应用在应用代理下连不上时，可一键开启全局 TUN 兜底，默认复用当前出口节点",
       "tunFallbackRunning": "全局 TUN 兜底运行中 · {{mode}}模式",

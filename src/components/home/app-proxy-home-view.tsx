@@ -21,6 +21,7 @@ import {
   Autocomplete,
   Box,
   Button,
+  ButtonGroup,
   Chip,
   Grid,
   IconButton,
@@ -49,6 +50,7 @@ import { useNavigate } from 'react-router'
 
 import { Switch } from '@/components/base'
 import { getConnectionRootDomain } from '@/components/connection/connection-rule'
+import { DailyTrafficChart } from '@/components/connection/daily-traffic-chart'
 import { EnhancedCard } from '@/components/home/enhanced-card'
 import { EnhancedTrafficStats } from '@/components/home/enhanced-traffic-stats'
 import { HomeProfileCard } from '@/components/home/home-profile-card'
@@ -72,7 +74,10 @@ import {
 import delayManager from '@/services/delay'
 import {
   type DomainTrafficEntry,
+  type DomainTrafficRange,
+  getRecentDailySeries,
   isDomainCoveredByBypass,
+  selectDomainTrafficByRange,
   useDomainTraffic,
 } from '@/services/domain-traffic'
 import { mutate } from '@/services/mutate'
@@ -137,13 +142,8 @@ export const AppProxyHomeView = ({
   const { clashConfig } = useClashConfigData()
   const { proxyView } = useProxiesData()
   const { refreshProxy, refreshClashConfig } = useAppRefreshers()
-  const {
-    entries: domainEntries,
-    totalProxyUpload,
-    totalProxyDownload,
-    totalDirectUpload,
-    totalDirectDownload,
-  } = useDomainTraffic()
+  const domainSnapshot = useDomainTraffic()
+  const [domainRange, setDomainRange] = useState<DomainTrafficRange>('today')
   const { select: selectProxy } = useProxySelection({
     onError: (err) => {
       showNotice.error(err)
@@ -288,6 +288,38 @@ export const AppProxyHomeView = ({
       setTestingDelay(false)
     }
   })
+
+  const recent7dSeries = useMemo(
+    () => getRecentDailySeries(domainSnapshot, 7),
+    [domainSnapshot],
+  )
+  const rangedDomainView = useMemo(
+    () => selectDomainTrafficByRange(domainSnapshot, domainRange),
+    [domainSnapshot, domainRange],
+  )
+  const domainEntries = rangedDomainView.entries
+  const totalProxyUpload = rangedDomainView.totalProxyUpload
+  const totalProxyDownload = rangedDomainView.totalProxyDownload
+  const totalDirectUpload = rangedDomainView.totalDirectUpload
+  const totalDirectDownload = rangedDomainView.totalDirectDownload
+  const selectedHomeDate =
+    domainRange === 'today'
+      ? domainSnapshot.todayKey
+      : domainRange.startsWith('day:')
+        ? domainRange.slice(4)
+        : null
+
+  const handleSelectHomeDate = useCallback(
+    (date: string) => {
+      if (date === domainSnapshot.todayKey) {
+        setDomainRange((prev) => (prev === 'today' ? '7d' : 'today'))
+        return
+      }
+      const target: DomainTrafficRange = `day:${date}`
+      setDomainRange((prev) => (prev === target ? 'today' : target))
+    },
+    [domainSnapshot.todayKey],
+  )
 
   const topDomains = useMemo(() => domainEntries.slice(0, 6), [domainEntries])
   const topDomainMax = useMemo(() => {
@@ -1362,7 +1394,7 @@ export const AppProxyHomeView = ({
         </EnhancedCard>
       </Grid>
 
-      {/* Top Domains Traffic Card */}
+      {/* Top Domains & Daily Traffic Card */}
       <Grid size={12}>
         <EnhancedCard
           title={t('home.components.appProxyHome.domainStatsTitle', {
@@ -1372,7 +1404,12 @@ export const AppProxyHomeView = ({
           iconColor="primary"
           action={
             <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-              {domainEntries.length > 0 && (
+              {(totalProxyUpload +
+                totalProxyDownload +
+                totalDirectUpload +
+                totalDirectDownload >
+                0 ||
+                domainEntries.length > 0) && (
                 <Typography
                   variant="caption"
                   color="text.secondary"
@@ -1385,7 +1422,11 @@ export const AppProxyHomeView = ({
                 size="small"
                 variant="text"
                 endIcon={<ArrowForwardRounded sx={{ fontSize: 15 }} />}
-                onClick={() => void navigate('/connections?tab=domains')}
+                onClick={() =>
+                  void navigate(
+                    `/connections?tab=domains&range=${encodeURIComponent(domainRange)}`,
+                  )
+                }
                 sx={{ textTransform: 'none', minWidth: 'fit-content' }}
               >
                 {t('home.components.appProxyHome.viewAllDomains')}
@@ -1393,27 +1434,115 @@ export const AppProxyHomeView = ({
             </Stack>
           }
         >
-          {topDomains.length === 0 ? (
+          <Stack spacing={1.25}>
+            {/* Period Switcher */}
             <Box
               sx={{
-                py: 2,
-                px: 2,
-                textAlign: 'center',
-                borderRadius: 1.5,
-                border: '1px dashed',
-                borderColor: 'divider',
-                bgcolor: alpha(
-                  theme.palette.text.primary,
-                  isDark ? 0.02 : 0.015,
-                ),
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 1,
               }}
             >
-              <Typography variant="body2" color="text.secondary">
-                {t('home.components.appProxyHome.domainStatsEmpty')}
+              <Stack
+                direction="row"
+                spacing={0.75}
+                sx={{ alignItems: 'center', flexWrap: 'wrap' }}
+              >
+                <ButtonGroup size="small" variant="outlined">
+                  <Button
+                    variant={domainRange === 'today' ? 'contained' : 'outlined'}
+                    onClick={() => setDomainRange('today')}
+                    sx={{ px: 1.25, py: 0.25, fontSize: 12, textTransform: 'none' }}
+                  >
+                    {t('connections.domainStats.rangeToday')}
+                  </Button>
+                  <Button
+                    variant={domainRange === '7d' ? 'contained' : 'outlined'}
+                    onClick={() => setDomainRange('7d')}
+                    sx={{ px: 1.25, py: 0.25, fontSize: 12, textTransform: 'none' }}
+                  >
+                    {t('connections.domainStats.range7d')}
+                  </Button>
+                  <Button
+                    variant={domainRange === 'all' ? 'contained' : 'outlined'}
+                    onClick={() => setDomainRange('all')}
+                    sx={{ px: 1.25, py: 0.25, fontSize: 12, textTransform: 'none' }}
+                  >
+                    {t('connections.domainStats.rangeAll')}
+                  </Button>
+                </ButtonGroup>
+
+                {domainRange.startsWith('day:') && (
+                  <Chip
+                    size="small"
+                    color="primary"
+                    variant="outlined"
+                    label={domainRange.slice(4)}
+                    onDelete={() => setDomainRange('today')}
+                    sx={{ height: 24, fontFamily: 'monospace', fontSize: 11.5 }}
+                  />
+                )}
+              </Stack>
+
+              <Typography variant="caption" color="text.secondary">
+                {domainRange === 'today'
+                  ? t('connections.domainStats.scopeTodayLabel', {
+                      date: domainSnapshot.todayKey,
+                    })
+                  : domainRange === '7d'
+                    ? t('connections.domainStats.scopeDaysLabel', { days: 7 })
+                    : domainRange === 'all'
+                      ? t('connections.domainStats.scopeAllLabel')
+                      : domainRange.slice(4)}
               </Typography>
             </Box>
-          ) : (
-            <Stack spacing={1}>
+
+            {/* Compact 7-Day Daily Bar Chart */}
+            <DailyTrafficChart
+              series={recent7dSeries}
+              todayKey={domainSnapshot.todayKey}
+              selectedDate={selectedHomeDate}
+              onSelectDate={handleSelectHomeDate}
+              compact
+              title={t('connections.domainStats.dailyChartTitle', { days: 7 })}
+            />
+
+            {/* Top Domains List */}
+            {topDomains.length === 0 ? (
+              <Box
+                sx={{
+                  py: 2,
+                  px: 2,
+                  textAlign: 'center',
+                  borderRadius: 1.5,
+                  border: '1px dashed',
+                  borderColor: 'divider',
+                  bgcolor: alpha(
+                    theme.palette.text.primary,
+                    isDark ? 0.02 : 0.015,
+                  ),
+                }}
+              >
+                <Typography variant="body2" color="text.secondary">
+                  {domainRange !== 'all' && domainSnapshot.entries.length > 0
+                    ? t('home.components.appProxyHome.domainStatsRangeEmpty')
+                    : t('home.components.appProxyHome.domainStatsEmpty')}
+                </Typography>
+                {domainRange !== 'all' && domainSnapshot.entries.length > 0 && (
+                  <Button
+                    size="small"
+                    variant="text"
+                    onClick={() => setDomainRange('all')}
+                    sx={{ mt: 0.5, textTransform: 'none' }}
+                  >
+                    {t('home.components.appProxyHome.switchToAllTraffic')}
+                  </Button>
+                )}
+              </Box>
+            ) : (
+              <Stack spacing={1}>
               {topDomains.map((item) => {
                 const total = item.upload + item.download
                 const pct = Math.max(2, Math.round((total / topDomainMax) * 100))
@@ -1565,7 +1694,8 @@ export const AppProxyHomeView = ({
                 )
               })}
             </Stack>
-          )}
+            )}
+          </Stack>
         </EnhancedCard>
       </Grid>
 

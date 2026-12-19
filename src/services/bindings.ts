@@ -235,6 +235,7 @@ export type AutoProxy = {
 }
 
 export type BackgroundDomainTrafficDelta = {
+  date: string
   domain: string
   isIp: boolean
   upload: number
