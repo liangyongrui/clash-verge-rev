@@ -137,6 +137,19 @@ export interface TranslationResources {
           domainStatsRangeEmpty: string
           domainStatsTitle: string
           emptyHint: string
+          nodeDelayError: string
+          nodeDelayTimeout: string
+          nodeFilterClear: string
+          nodeFilterEmpty: string
+          nodeFilterMatchedCount: string
+          nodeFilterPlaceholder: string
+          nodeFilterTotalCount: string
+          nodeSortDefaultActive: string
+          nodeSortDefaultTooltip: string
+          nodeSortDelay: string
+          nodeSortDelayActive: string
+          nodeSortDelayTooltip: string
+          nodeTestingDelay: string
           noNodes: string
           outboundGroup: string
           outboundNode: string

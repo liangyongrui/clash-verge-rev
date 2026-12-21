@@ -6,14 +6,18 @@ import {
   ArrowForwardRounded,
   ArrowUpwardRounded,
   CheckCircleOutlineRounded,
+  CheckRounded,
   CloseRounded,
   FolderOpenRounded,
+  KeyboardArrowDownRounded,
   LanguageRounded,
   NetworkCheckRounded,
   RefreshRounded,
   RouterRounded,
+  SearchRounded,
   ShieldOutlined,
   SpeedOutlined,
+  SwapVertRounded,
   SyncRounded,
 } from '@mui/icons-material'
 import {
@@ -23,11 +27,15 @@ import {
   Button,
   ButtonGroup,
   Chip,
+  CircularProgress,
   Grid,
   IconButton,
+  InputAdornment,
   LinearProgress,
   Menu,
   MenuItem,
+  MenuList,
+  Popover,
   Select,
   Stack,
   TextField,
@@ -43,6 +51,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -93,7 +102,8 @@ import {
   normalizeBypassEntry,
   parseBypassEntries,
 } from '@/utils/app-proxy-bypass'
-import { DEFAULT_DELAY_TIMEOUT } from '@/utils/delay'
+import { DEFAULT_DELAY_TIMEOUT, classifyDelay } from '@/utils/delay'
+import { filterAndSortOutboundNodes } from '@/utils/node-filter-sort'
 import parseTraffic from '@/utils/parse-traffic'
 
 const formatTraffic = (bytes: number) => parseTraffic(bytes).join(' ')
@@ -156,6 +166,12 @@ export const AppProxyHomeView = ({
   const [syncing, setSyncing] = useState(false)
   const [testingDelay, setTestingDelay] = useState(false)
   const [delayTick, setDelayTick] = useState(0)
+  const [nodePickerAnchor, setNodePickerAnchor] = useState<HTMLElement | null>(
+    null,
+  )
+  const [nodeKeyword, setNodeKeyword] = useState('')
+  const [sortNodesByDelay, setSortNodesByDelay] = useState(false)
+  const nodeSearchInputRef = useRef<HTMLInputElement | null>(null)
   const [installedApps, setInstalledApps] = useState<InstalledAppInfo[]>([])
   const [inputValue, setInputValue] = useState('')
   const [bypassInput, setBypassInput] = useState('')
@@ -275,13 +291,44 @@ export const AppProxyHomeView = ({
     return { groupNodes: items, groupMembers: members }
   }, [proxyView, activeGroup, delayTick])
 
+  const latencyTimeout =
+    verge?.default_latency_timeout || DEFAULT_DELAY_TIMEOUT
+
+  const filteredGroupNodes = useMemo(
+    () =>
+      filterAndSortOutboundNodes(
+        groupNodes,
+        nodeKeyword,
+        sortNodesByDelay,
+        latencyTimeout,
+      ),
+    [groupNodes, nodeKeyword, sortNodesByDelay, latencyTimeout],
+  )
+
+  const handleOpenNodePicker = useCallback(
+    (event: MouseEvent<HTMLElement>) => {
+      if (!activeGroup || groupNodes.length === 0) return
+      setDelayTick((tick) => tick + 1)
+      setNodePickerAnchor(event.currentTarget)
+    },
+    [activeGroup, groupNodes.length],
+  )
+
+  const handleCloseNodePicker = useCallback(() => {
+    setNodePickerAnchor(null)
+  }, [])
+
   const handleTestDelay = useLockFn(async () => {
     if (!activeGroup || groupMembers.length === 0) return
     setTestingDelay(true)
     try {
-      const timeout = verge?.default_latency_timeout || DEFAULT_DELAY_TIMEOUT
-      await delayManager.checkListDelay(groupMembers, activeGroup.name, timeout)
+      await delayManager.checkListDelay(
+        groupMembers,
+        activeGroup.name,
+        latencyTimeout,
+      )
       setDelayTick((tick) => tick + 1)
+      setSortNodesByDelay(true)
     } catch (err) {
       showNotice.error(err)
     } finally {
@@ -437,6 +484,7 @@ export const AppProxyHomeView = ({
   })
 
   const handleGroupChange = useLockFn(async (nextGroup: string) => {
+    setNodeKeyword('')
     try {
       await applyVergePatch({ app_proxy_group: nextGroup })
     } catch {
@@ -867,82 +915,486 @@ export const AppProxyHomeView = ({
                         onClick={() => void handleTestDelay()}
                         sx={{ p: 0.35 }}
                       >
-                        <NetworkCheckRounded sx={{ fontSize: 15 }} />
+                        {testingDelay ? (
+                          <CircularProgress size={14} />
+                        ) : (
+                          <NetworkCheckRounded sx={{ fontSize: 15 }} />
+                        )}
                       </IconButton>
                     </span>
                   </Tooltip>
                 </Stack>
               </Box>
 
-              <Select
-                fullWidth
-                size="small"
-                disabled={!activeGroup || groupNodes.length === 0}
-                value={activeGroup?.now ?? ''}
-                displayEmpty
-                onChange={(e) => handleNodeChange(e.target.value)}
-                renderValue={(value) => {
-                  if (!value) {
-                    return (
-                      <Typography variant="body2" color="text.secondary">
-                        {t('home.components.appProxyHome.noNodes')}
-                      </Typography>
+              {(() => {
+                const selectedName = activeGroup?.now ?? ''
+                const currentNode = selectedName
+                  ? groupNodes.find((n) => n.name === selectedName)
+                  : undefined
+                const currentDelayState = currentNode
+                  ? classifyDelay(currentNode.delay, latencyTimeout)
+                  : 'untested'
+                const currentDelayColor = currentNode
+                  ? delayManager.formatDelayColor(
+                      currentNode.delay,
+                      latencyTimeout,
                     )
-                  }
-                  const currentNode = groupNodes.find((n) => n.name === value)
-                  return (
+                  : ''
+                const currentDelayChipColor =
+                  currentDelayColor === 'warning.main'
+                    ? theme.palette.warning.main
+                    : currentDelayColor === 'primary.main'
+                      ? theme.palette.primary.main
+                      : currentDelayColor === 'error.main'
+                        ? theme.palette.error.main
+                        : theme.palette.success.main
+                const isDisabled = !activeGroup || groupNodes.length === 0
+                const isOpen = Boolean(nodePickerAnchor)
+
+                return (
+                  <>
                     <Box
+                      role="button"
+                      tabIndex={isDisabled ? -1 : 0}
+                      aria-disabled={isDisabled}
+                      aria-expanded={isOpen}
+                      aria-haspopup="listbox"
+                      onClick={handleOpenNodePicker}
+                      onKeyDown={(e) => {
+                        if (isDisabled) return
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          setDelayTick((tick) => tick + 1)
+                          setNodePickerAnchor(e.currentTarget)
+                        }
+                      }}
                       sx={{
+                        width: '100%',
+                        minHeight: 40,
+                        px: 1.5,
+                        py: 0.75,
+                        borderRadius: 1,
+                        border: 1,
+                        borderColor: isOpen
+                          ? 'primary.main'
+                          : isDark
+                            ? 'rgba(255, 255, 255, 0.23)'
+                            : 'rgba(0, 0, 0, 0.23)',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',
                         gap: 1,
-                        width: '100%',
-                        pr: 1,
+                        cursor: isDisabled ? 'not-allowed' : 'pointer',
+                        opacity: isDisabled ? 0.5 : 1,
+                        transition: 'border-color 120ms ease',
+                        '&:hover': isDisabled
+                          ? undefined
+                          : {
+                              borderColor: isOpen
+                                ? 'primary.main'
+                                : 'text.primary',
+                            },
                       }}
                     >
-                      <Typography variant="body2" noWrap sx={{ fontWeight: 500 }}>
-                        {value}
-                      </Typography>
-                      {currentNode && currentNode.delay > 0 && currentNode.delay < 10000 && (
-                        <Chip
-                          size="small"
-                          label={`${currentNode.delay} ms`}
-                          sx={{
-                            height: 20,
-                            fontSize: 11,
-                            bgcolor: alpha(theme.palette.success.main, 0.12),
-                            color: 'success.main',
-                          }}
-                        />
-                      )}
-                    </Box>
-                  )
-                }}
-              >
-                {groupNodes.map((node) => (
-                  <MenuItem key={node.name} value={node.name}>
-                    <Box
-                      sx={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        width: '100%',
-                        gap: 1,
-                      }}
-                    >
-                      <Typography variant="body2" noWrap>
-                        {node.name}
-                      </Typography>
-                      {node.delay > 0 && node.delay < 10000 && (
-                        <Typography variant="caption" color="text.secondary">
-                          {node.delay} ms
+                      {!selectedName ? (
+                        <Typography variant="body2" color="text.secondary" noWrap>
+                          {t('home.components.appProxyHome.noNodes')}
+                        </Typography>
+                      ) : (
+                        <Typography
+                          variant="body2"
+                          noWrap
+                          title={selectedName}
+                          sx={{ fontWeight: 500, minWidth: 0, flex: 1 }}
+                        >
+                          {selectedName}
                         </Typography>
                       )}
+
+                      <Stack
+                        direction="row"
+                        spacing={0.5}
+                        sx={{ alignItems: 'center', flexShrink: 0 }}
+                      >
+                        {currentNode &&
+                          (currentDelayState === 'measured' ||
+                            currentDelayState === 'timeout' ||
+                            currentDelayState === 'error') && (
+                            <Chip
+                              size="small"
+                              label={
+                                currentDelayState === 'measured'
+                                  ? `${currentNode.delay} ms`
+                                  : currentDelayState === 'timeout'
+                                    ? t('home.components.appProxyHome.nodeDelayTimeout')
+                                    : t('home.components.appProxyHome.nodeDelayError')
+                              }
+                              sx={{
+                                height: 20,
+                                fontSize: 11,
+                                fontFamily: 'monospace',
+                                bgcolor: alpha(currentDelayChipColor, 0.12),
+                                color: currentDelayChipColor,
+                              }}
+                            />
+                          )}
+                        <KeyboardArrowDownRounded
+                          sx={{
+                            fontSize: 18,
+                            color: 'text.secondary',
+                            transform: isOpen ? 'rotate(180deg)' : 'none',
+                            transition: 'transform 150ms ease',
+                          }}
+                        />
+                      </Stack>
                     </Box>
-                  </MenuItem>
-                ))}
-              </Select>
+
+                    <Popover
+                      open={isOpen}
+                      anchorEl={nodePickerAnchor}
+                      onClose={handleCloseNodePicker}
+                      anchorOrigin={{
+                        vertical: 'bottom',
+                        horizontal: 'left',
+                      }}
+                      transformOrigin={{
+                        vertical: 'top',
+                        horizontal: 'left',
+                      }}
+                      slotProps={{
+                        paper: {
+                          sx: {
+                            mt: 0.5,
+                            width: Math.max(
+                              nodePickerAnchor?.offsetWidth ?? 0,
+                              380,
+                            ),
+                            maxWidth: 'calc(100vw - 32px)',
+                            overflow: 'hidden',
+                            display: 'flex',
+                            flexDirection: 'column',
+                          },
+                        },
+                        transition: {
+                          onEntered: () => {
+                            const input = nodeSearchInputRef.current
+                            if (input) {
+                              input.focus()
+                              if (input.value) {
+                                input.select()
+                              }
+                            }
+                          },
+                        },
+                      }}
+                    >
+                      {/* Sticky Filter & Delay Sort Toolbar */}
+                      <Box
+                        sx={{
+                          p: 1,
+                          borderBottom: 1,
+                          borderColor: 'divider',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 0.75,
+                        }}
+                      >
+                        <Stack
+                          direction="row"
+                          spacing={0.75}
+                          sx={{ alignItems: 'center' }}
+                        >
+                          <TextField
+                            inputRef={nodeSearchInputRef}
+                            size="small"
+                            fullWidth
+                            value={nodeKeyword}
+                            onChange={(e) => setNodeKeyword(e.target.value)}
+                            placeholder={t(
+                              'home.components.appProxyHome.nodeFilterPlaceholder',
+                            )}
+                            onKeyDown={(e) => {
+                              if (
+                                e.key === 'Enter' &&
+                                filteredGroupNodes.length === 1
+                              ) {
+                                e.preventDefault()
+                                handleNodeChange(filteredGroupNodes[0].name)
+                                handleCloseNodePicker()
+                              }
+                            }}
+                            slotProps={{
+                              input: {
+                                startAdornment: (
+                                  <InputAdornment position="start">
+                                    <SearchRounded
+                                      sx={{ fontSize: 16, color: 'text.secondary' }}
+                                    />
+                                  </InputAdornment>
+                                ),
+                                endAdornment: nodeKeyword ? (
+                                  <InputAdornment position="end">
+                                    <IconButton
+                                      size="small"
+                                      edge="end"
+                                      onClick={() => {
+                                        setNodeKeyword('')
+                                        nodeSearchInputRef.current?.focus()
+                                      }}
+                                      sx={{ p: 0.25 }}
+                                    >
+                                      <CloseRounded sx={{ fontSize: 14 }} />
+                                    </IconButton>
+                                  </InputAdornment>
+                                ) : undefined,
+                                sx: { fontSize: 13 },
+                              },
+                            }}
+                          />
+
+                          <Tooltip
+                            title={
+                              sortNodesByDelay
+                                ? t(
+                                    'home.components.appProxyHome.nodeSortDefaultTooltip',
+                                  )
+                                : t(
+                                    'home.components.appProxyHome.nodeSortDelayTooltip',
+                                  )
+                            }
+                          >
+                            <Button
+                              size="small"
+                              variant={
+                                sortNodesByDelay ? 'contained' : 'outlined'
+                              }
+                              startIcon={
+                                <SwapVertRounded sx={{ fontSize: 15 }} />
+                              }
+                              onClick={() =>
+                                setSortNodesByDelay((prev) => !prev)
+                              }
+                              sx={{
+                                minWidth: 'fit-content',
+                                px: 1,
+                                py: 0.5,
+                                fontSize: 12,
+                                textTransform: 'none',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {t('home.components.appProxyHome.nodeSortDelay')}
+                            </Button>
+                          </Tooltip>
+
+                          <Tooltip
+                            title={t('home.components.appProxyHome.testDelay')}
+                          >
+                            <span>
+                              <IconButton
+                                size="small"
+                                disabled={
+                                  testingDelay ||
+                                  !activeGroup ||
+                                  groupMembers.length === 0
+                                }
+                                onClick={() => void handleTestDelay()}
+                                sx={{
+                                  border: 1,
+                                  borderColor: 'divider',
+                                  borderRadius: 1,
+                                  p: 0.65,
+                                }}
+                              >
+                                {testingDelay ? (
+                                  <CircularProgress size={14} />
+                                ) : (
+                                  <NetworkCheckRounded sx={{ fontSize: 15 }} />
+                                )}
+                              </IconButton>
+                            </span>
+                          </Tooltip>
+                        </Stack>
+
+                        <Box
+                          sx={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            px: 0.25,
+                          }}
+                        >
+                          <Typography variant="caption" color="text.secondary">
+                            {nodeKeyword.trim()
+                              ? t(
+                                  'home.components.appProxyHome.nodeFilterMatchedCount',
+                                  {
+                                    matched: filteredGroupNodes.length,
+                                    total: groupNodes.length,
+                                  },
+                                )
+                              : t(
+                                  'home.components.appProxyHome.nodeFilterTotalCount',
+                                  {
+                                    total: groupNodes.length,
+                                  },
+                                )}
+                          </Typography>
+                          <Typography
+                            variant="caption"
+                            color={
+                              testingDelay
+                                ? 'info.main'
+                                : sortNodesByDelay
+                                  ? 'primary.main'
+                                  : 'text.secondary'
+                            }
+                            sx={{ fontWeight: sortNodesByDelay ? 500 : 400 }}
+                          >
+                            {testingDelay
+                              ? t('home.components.appProxyHome.nodeTestingDelay')
+                              : sortNodesByDelay
+                                ? t(
+                                    'home.components.appProxyHome.nodeSortDelayActive',
+                                  )
+                                : t(
+                                    'home.components.appProxyHome.nodeSortDefaultActive',
+                                  )}
+                          </Typography>
+                        </Box>
+                      </Box>
+
+                      {/* Filtered & Sorted Node List */}
+                      {filteredGroupNodes.length === 0 ? (
+                        <Box sx={{ py: 3, px: 2, textAlign: 'center' }}>
+                          <Typography variant="body2" color="text.secondary">
+                            {t('home.components.appProxyHome.nodeFilterEmpty')}
+                          </Typography>
+                          {nodeKeyword.trim() && (
+                            <Button
+                              size="small"
+                              variant="text"
+                              onClick={() => {
+                                setNodeKeyword('')
+                                nodeSearchInputRef.current?.focus()
+                              }}
+                              sx={{ mt: 0.5, textTransform: 'none' }}
+                            >
+                              {t(
+                                'home.components.appProxyHome.nodeFilterClear',
+                              )}
+                            </Button>
+                          )}
+                        </Box>
+                      ) : (
+                        <MenuList
+                          dense
+                          sx={{
+                            maxHeight: 360,
+                            overflowY: 'auto',
+                            py: 0.5,
+                          }}
+                        >
+                          {filteredGroupNodes.map((node) => {
+                            const isSelected = node.name === selectedName
+                            const delayState = classifyDelay(
+                              node.delay,
+                              latencyTimeout,
+                            )
+                            const delayColor = delayManager.formatDelayColor(
+                              node.delay,
+                              latencyTimeout,
+                            )
+                            const delayLabel =
+                              delayState === 'measured'
+                                ? `${node.delay} ms`
+                                : delayState === 'timeout'
+                                  ? t(
+                                      'home.components.appProxyHome.nodeDelayTimeout',
+                                    )
+                                  : delayState === 'error'
+                                    ? t(
+                                        'home.components.appProxyHome.nodeDelayError',
+                                      )
+                                    : delayState === 'testing'
+                                      ? '...'
+                                      : ''
+
+                            return (
+                              <MenuItem
+                                key={node.name}
+                                selected={isSelected}
+                                onClick={() => {
+                                  handleNodeChange(node.name)
+                                  handleCloseNodePicker()
+                                }}
+                                sx={{ py: 0.75, px: 1.5 }}
+                              >
+                                <Box
+                                  sx={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    width: '100%',
+                                    gap: 1.5,
+                                    minWidth: 0,
+                                  }}
+                                >
+                                  <Box
+                                    sx={{
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      gap: 0.75,
+                                      minWidth: 0,
+                                      flex: 1,
+                                    }}
+                                  >
+                                    {isSelected && (
+                                      <CheckRounded
+                                        sx={{
+                                          fontSize: 15,
+                                          color: 'primary.main',
+                                          flexShrink: 0,
+                                        }}
+                                      />
+                                    )}
+                                    <Typography
+                                      variant="body2"
+                                      noWrap
+                                      title={node.name}
+                                      sx={{
+                                        fontWeight: isSelected ? 600 : 400,
+                                        minWidth: 0,
+                                      }}
+                                    >
+                                      {node.name}
+                                    </Typography>
+                                  </Box>
+
+                                  {delayLabel && (
+                                    <Typography
+                                      variant="caption"
+                                      sx={{
+                                        fontFamily: 'monospace',
+                                        fontWeight:
+                                          delayState === 'measured' ? 500 : 400,
+                                        color: delayColor || 'text.secondary',
+                                        flexShrink: 0,
+                                      }}
+                                    >
+                                      {delayLabel}
+                                    </Typography>
+                                  )}
+                                </Box>
+                              </MenuItem>
+                            )
+                          })}
+                        </MenuList>
+                      )}
+                    </Popover>
+                  </>
+                )
+              })()}
             </Box>
 
             <Box
