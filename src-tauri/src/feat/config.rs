@@ -23,8 +23,8 @@ pub async fn patch_verge(patch: &IVerge, not_save_file: bool) -> Result<()> {
         super::reconcile_tun_availability().await;
     }
     #[cfg(target_os = "macos")]
-    if let Some(tun_enabled) = patch.enable_tun_mode {
-        super::proxy::sync_macos_tun_clash_mode(tun_enabled).await;
+    if patch.enable_tun_mode.is_some() || patch.enable_app_proxy_mode.is_some() {
+        super::proxy::sync_macos_mode_invariants(patch.enable_tun_mode).await;
     }
     Ok(())
 }

@@ -41,7 +41,11 @@ import { useConnectionSetting } from '@/hooks/use-connection-setting'
 import { usePageSearch } from '@/hooks/use-page-search'
 import { useTrafficData } from '@/hooks/use-traffic-data'
 import { useVisibility } from '@/hooks/use-visibility'
-import { useDomainTraffic } from '@/services/domain-traffic'
+import {
+  parseDomainTrafficRange,
+  selectDomainTrafficByRange,
+  useDomainTraffic,
+} from '@/services/domain-traffic'
 import { mutate } from '@/services/mutate'
 import parseTraffic from '@/utils/parse-traffic'
 
@@ -88,9 +92,15 @@ const orderFunctionMap = ORDER_OPTIONS.reduce<Record<OrderKey, OrderFunc>>(
 const EMPTY_CONNECTIONS: IConnectionsItem[] = []
 type ConnectionsTab = 'active' | 'closed' | 'domains'
 
-const DomainTrafficCount = () => {
-  const { entries } = useDomainTraffic()
-  return <>{entries.length}</>
+const DomainTrafficCount = ({ rangeParam }: { rangeParam: string | null }) => {
+  const snapshot = useDomainTraffic()
+  const count = useMemo(
+    () =>
+      selectDomainTrafficByRange(snapshot, parseDomainTrafficRange(rangeParam))
+        .entries.length,
+    [snapshot, rangeParam],
+  )
+  return <>{count}</>
 }
 
 const ConnectionsPage = () => {
@@ -219,37 +229,39 @@ const ConnectionsPage = () => {
         minHeight: 0,
       }}
       header={
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-          <Box sx={{ mx: 1 }}>
-            {t('shared.labels.downloaded')}:{' '}
-            {parseTraffic(traffic?.downTotal || 0)}
+        connectionsType === 'domains' ? null : (
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+            <Box sx={{ mx: 1 }}>
+              {t('shared.labels.downloaded')}:{' '}
+              {parseTraffic(traffic?.downTotal || 0)}
+            </Box>
+            <Box sx={{ mx: 1 }}>
+              {t('shared.labels.uploaded')}: {parseTraffic(traffic?.upTotal || 0)}
+            </Box>
+            <IconButton
+              color="inherit"
+              size="small"
+              onClick={() =>
+                setSetting((o) =>
+                  o?.layout !== 'table'
+                    ? { ...o, layout: 'table' }
+                    : { ...o, layout: 'list' },
+                )
+              }
+            >
+              {isTableLayout ? (
+                <TableRowsRounded titleAccess={t('shared.actions.listView')} />
+              ) : (
+                <TableChartRounded titleAccess={t('shared.actions.tableView')} />
+              )}
+            </IconButton>
+            <Button size="small" variant="contained" onClick={onCloseAll}>
+              <span style={{ whiteSpace: 'nowrap' }}>
+                {t('shared.actions.closeAll')}
+              </span>
+            </Button>
           </Box>
-          <Box sx={{ mx: 1 }}>
-            {t('shared.labels.uploaded')}: {parseTraffic(traffic?.upTotal || 0)}
-          </Box>
-          <IconButton
-            color="inherit"
-            size="small"
-            onClick={() =>
-              setSetting((o) =>
-                o?.layout !== 'table'
-                  ? { ...o, layout: 'table' }
-                  : { ...o, layout: 'list' },
-              )
-            }
-          >
-            {isTableLayout ? (
-              <TableRowsRounded titleAccess={t('shared.actions.listView')} />
-            ) : (
-              <TableChartRounded titleAccess={t('shared.actions.tableView')} />
-            )}
-          </IconButton>
-          <Button size="small" variant="contained" onClick={onCloseAll}>
-            <span style={{ whiteSpace: 'nowrap' }}>
-              {t('shared.actions.closeAll')}
-            </span>
-          </Button>
-        </Box>
+        )
       }
     >
       <Box
@@ -290,7 +302,7 @@ const ConnectionsPage = () => {
             onClick={() => selectConnectionsType('domains')}
           >
             {t('connections.components.actions.domains')}{' '}
-            <DomainTrafficCount />
+            <DomainTrafficCount rangeParam={searchParams.get('range')} />
           </Button>
         </ButtonGroup>
         {connectionsType !== 'domains' && !isTableLayout && (

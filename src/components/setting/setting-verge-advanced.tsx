@@ -94,7 +94,7 @@ const SettingVergeAdvanced = ({ onError: _ }: Props) => {
       <HotkeyViewer ref={hotkeyRef} />
       <MiscViewer ref={miscRef} />
       <LayoutViewer ref={layoutRef} />
-      <UpdateViewer ref={updateRef} />
+      {!AUTO_UPDATE_DISABLED && <UpdateViewer ref={updateRef} />}
       <BackupViewer ref={backupRef} />
       <LiteModeViewer ref={liteModeRef} />
 

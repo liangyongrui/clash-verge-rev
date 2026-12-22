@@ -18,6 +18,7 @@ import { useLockFn } from 'ahooks'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { useVerge } from '@/hooks/use-verge'
 import {
   useClashConfigData,
   useProxiesData,
@@ -25,6 +26,8 @@ import {
 import { getProfiles, readProfileFile, saveProfileFile } from '@/services/cmds'
 import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
+import { isInternalAppProxyGroup } from '@/utils/app-proxy-bypass'
+import getSystem from '@/utils/get-system'
 
 import {
   getConnectionIPRule,
@@ -114,13 +117,26 @@ export function ConnectionRuleDialog({
       ? findConnectionRule(rules, condition)
       : undefined
   const modifying = Boolean(existing)
+  const { verge } = useVerge()
+  const isMacOS = getSystem() === 'macos'
+  const showAppProxyRuleHint = Boolean(
+    isMacOS &&
+      verge?.enable_app_proxy_mode &&
+      !verge?.app_proxy_preserve_profile_rules,
+  )
   const groups = proxyView
     ? proxyView.groups.length || !proxyView.global
       ? proxyView.groups
       : [proxyView.global]
     : []
   const policies = [
-    ...new Set(['DIRECT', 'REJECT', ...groups.map((group) => group.name)]),
+    ...new Set([
+      'DIRECT',
+      'REJECT',
+      ...groups
+        .map((group) => group.name)
+        .filter((name) => !isInternalAppProxyGroup(name)),
+    ]),
   ]
 
   const kindLabels = {
@@ -235,6 +251,11 @@ export function ConnectionRuleDialog({
       </DialogTitle>
       <DialogContent>
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: 1 }}>
+          {showAppProxyRuleHint && (
+            <Alert severity="info">
+              {t('connections.ruleDialog.appProxyRulesDisabledHint')}
+            </Alert>
+          )}
           <TextField
             select
             fullWidth

@@ -359,7 +359,7 @@ describe('domain-traffic', () => {
     expect(series[5].upload + series[5].download).toBe(4300)
     expect(series[6].upload + series[6].download).toBe(2100)
 
-    // Single-day reset clears only Day 1 while preserving Day 2 and all-time entries
+    // Single-day reset clears Day 1 and deducts Day 1 bytes from cumulative totals.
     resetDomainTraffic(day1Key)
     const afterDayReset = getDomainTrafficSnapshot()
     expect(
@@ -370,7 +370,8 @@ describe('domain-traffic', () => {
       selectDomainTrafficByRange(afterDayReset, 'today', day2Key)
         .totalProxyDownload,
     ).toBe(1500)
-    expect(afterDayReset.totalProxyDownload).toBe(4500)
+    expect(afterDayReset.totalProxyDownload).toBe(1500)
+    expect(afterDayReset.totalDirectDownload).toBe(150)
   })
 
   test('migrates same-day SNI cleanly in both all-time and daily buckets', () => {
@@ -440,5 +441,113 @@ describe('domain-traffic', () => {
     expect(isDomainCoveredByBypass('2001:db9::1', ['2001:db8::/32'])).toBe(
       false,
     )
+    // Malformed IPv6 with >8 groups must safely return false instead of throwing RangeError.
+    expect(
+      isDomainCoveredByBypass('1:2:3:4:5:6:7:8::9', ['2001:db8::/32']),
+    ).toBe(false)
+    expect(
+      isDomainCoveredByBypass('2001:db8::1', ['1:2:3:4:5:6:7:8::9/64']),
+    ).toBe(false)
+  })
+
+  test('hands off active baselines from lightweight collector without double counting', () => {
+    const ts = new Date(2026, 11, 20, 12, 0, 0).getTime()
+    const dayKey = formatLocalDateKey(ts)
+
+    // Backend collected 1000/4000 bytes during lightweight mode while connection c1 reached 1000/4000.
+    mergeBackgroundDomainTraffic({
+      deltas: [
+        {
+          date: dayKey,
+          domain: 'handoff.example.com',
+          isIp: false,
+          upload: 1000,
+          download: 4000,
+          proxyUpload: 1000,
+          proxyDownload: 4000,
+          directUpload: 0,
+          directDownload: 0,
+          connections: 1,
+          lastRoute: 'proxy',
+          lastProxy: 'US-01',
+          lastSeen: ts,
+        },
+      ],
+      activeBaselines: [
+        {
+          id: 'surviving-c1',
+          domain: 'handoff.example.com',
+          isDirect: false,
+          upload: 1000,
+          download: 4000,
+          dayKey,
+          dayUpload: 1000,
+          dayDownload: 4000,
+        },
+      ],
+    })
+
+    // First WebView WebSocket frame sees the surviving connection with +200/+500 new bytes.
+    ingestConnectionsSnapshot(
+      [
+        makeConn('surviving-c1', {
+          upload: 1200,
+          download: 4500,
+          metadata: { host: 'handoff.example.com' },
+        }),
+      ],
+      ts + 1000,
+    )
+
+    const snap = getDomainTrafficSnapshot()
+    const entry = snap.entries.find((e) => e.domain === 'handoff.example.com')
+    expect(entry).toMatchObject({
+      upload: 1200,
+      download: 4500,
+      connections: 1,
+    })
+  })
+
+  test('removes zero-byte IP ghost bucket when SNI resolves later', () => {
+    const ts1 = new Date(2026, 11, 20, 13, 0, 0).getTime()
+    const ts2 = ts1 + 1000
+    const dayKey = formatLocalDateKey(ts1)
+
+    ingestConnectionsSnapshot(
+      [
+        makeConn('zero-sni', {
+          upload: 0,
+          download: 0,
+          metadata: { host: '', sniffHost: '', destinationIP: '142.251.156.9' },
+        }),
+      ],
+      ts1,
+    )
+    ingestConnectionsSnapshot(
+      [
+        makeConn('zero-sni', {
+          upload: 300,
+          download: 900,
+          metadata: {
+            host: '',
+            sniffHost: 'clean.example.com',
+            destinationIP: '142.251.156.9',
+          },
+        }),
+      ],
+      ts2,
+    )
+
+    const dayView = selectDomainTrafficByRange(
+      getDomainTrafficSnapshot(),
+      `day:${dayKey}`,
+      dayKey,
+    )
+    expect(dayView.entries.map((e) => e.domain)).toEqual(['clean.example.com'])
+    expect(dayView.entries[0]).toMatchObject({
+      upload: 300,
+      download: 900,
+      connections: 1,
+    })
   })
 })

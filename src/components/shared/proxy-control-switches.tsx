@@ -155,8 +155,18 @@ const ProxyControlSwitches = ({
       return false
     }
     if (value && enable_app_proxy_mode) {
-      mutateVerge((prev) => ({ ...prev, enable_app_proxy_mode: false }))
-      await patchVerge({ enable_app_proxy_mode: false })
+      const patch: Partial<IVergeConfig> = {
+        enable_app_proxy_mode: false,
+        enable_system_proxy: true,
+      }
+      mutateVerge((prev) => ({ ...prev, ...patch }))
+      try {
+        await patchVerge(patch)
+      } catch (err) {
+        mutateVerge()
+        throw err
+      }
+      return
     }
     await toggleSystemProxy(value)
   }
@@ -179,7 +189,12 @@ const ProxyControlSwitches = ({
         : {}),
     }
     mutateVerge((prev) => ({ ...prev, ...patch }))
-    await patchVerge(patch)
+    try {
+      await patchVerge(patch)
+    } catch (err) {
+      mutateVerge()
+      throw err
+    }
   }
 
   const handleAppProxyToggle = async (value: boolean) => {

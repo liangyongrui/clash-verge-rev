@@ -191,7 +191,7 @@ export const commands = {
   syncAppProxy: () =>
     __TAURI_INVOKE<AppProxyStatus_Serialize>('sync_app_proxy'),
   drainBackgroundDomainTraffic: () =>
-    __TAURI_INVOKE<BackgroundDomainTrafficDelta[]>(
+    __TAURI_INVOKE<BackgroundDomainTrafficDrain>(
       'drain_background_domain_traffic',
     ),
 }
@@ -234,6 +234,17 @@ export type AutoProxy = {
   url: string
 }
 
+export type BackgroundActiveBaseline = {
+  id: string
+  domain: string
+  isDirect: boolean
+  upload: number
+  download: number
+  dayKey: string
+  dayUpload: number
+  dayDownload: number
+}
+
 export type BackgroundDomainTrafficDelta = {
   date: string
   domain: string
@@ -248,6 +259,11 @@ export type BackgroundDomainTrafficDelta = {
   lastRoute: string
   lastProxy: string
   lastSeen: number
+}
+
+export type BackgroundDomainTrafficDrain = {
+  deltas: BackgroundDomainTrafficDelta[]
+  activeBaselines: BackgroundActiveBaseline[]
 }
 
 export type ClashInfo = ClashInfo_Serialize | ClashInfo_Deserialize

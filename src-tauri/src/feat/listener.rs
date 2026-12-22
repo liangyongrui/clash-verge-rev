@@ -129,6 +129,9 @@ pub async fn save_proxy_ports(settings: ProxyPortSettings) -> Result<SaveProxyPo
     let _ = DropGuard::dismiss(borrowed_port);
     announce(Refresh::Clash);
     announce(Refresh::Verge);
+    drop(_config_update);
+    drop(_config_write);
+    crate::core::app_proxy::resync_if_enabled().await;
     logging!(info, Type::Config, "Proxy port configuration applied and persisted");
     Ok(SaveProxyPortsOutcome::Saved)
 }

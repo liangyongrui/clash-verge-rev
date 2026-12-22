@@ -25,6 +25,8 @@ pub(super) type Effects = BTreeSet<Effect>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum AfterCommit {
     BackupSettings,
+    CloseBypassedConnections,
+    FlushAppProxyDns,
 }
 
 #[derive(Default)]
@@ -40,6 +42,12 @@ macro_rules! select_field {
     };
     ($effects:ident, $field:ident, (AfterCommit $effect:ident)) => {
         if $field.is_some() { $effects.after_commit.insert(AfterCommit::$effect); }
+    };
+    ($effects:ident, $field:ident, ([$($effect:ident),*], AfterCommit [$($after:ident),*])) => {
+        if $field.is_some() {
+            $effects.before_commit.extend([$(Effect::$effect),*]);
+            $effects.after_commit.extend([$(AfterCommit::$after),*]);
+        }
     };
     ($effects:ident, $field:ident, Tun) => {
         select_field!($effects, $field, [ClashConfig, TrayMenu, TrayTooltip, TrayIcon]);
@@ -88,8 +96,8 @@ verge_registry! {
     enable_app_proxy_mode => [ClashConfig, AppProxy, TrayMenu, TrayTooltip, TrayIcon];
     app_proxy_apps => [ClashConfig, AppProxy, TrayMenu, TrayTooltip, TrayIcon];
     app_proxy_group => [ClashConfig];
-    app_proxy_direct_cn => [ClashConfig];
-    app_proxy_bypass_domains => [ClashConfig, AppProxy];
+    app_proxy_direct_cn => ([ClashConfig], AfterCommit [FlushAppProxyDns]);
+    app_proxy_bypass_domains => ([ClashConfig, AppProxy], AfterCommit [CloseBypassedConnections]);
     app_proxy_preserve_profile_rules => [ClashConfig];
     enable_auto_launch => [Autostart];
     enable_silent_start => NoEffect;
@@ -272,6 +280,22 @@ mod tests {
             .into_iter()
             .collect::<Effects>()
         );
+
+        let bypass = verge_patch(|p| p.app_proxy_bypass_domains = Some(vec!["example.com".into()]));
+        let bypass_plan = verge_effects(&bypass);
+        assert_eq!(
+            bypass_plan.before_commit,
+            [Effect::ClashConfig, Effect::AppProxy].into_iter().collect::<Effects>()
+        );
+        assert!(bypass_plan.after_commit.contains(&AfterCommit::CloseBypassedConnections));
+
+        let direct_cn = verge_patch(|p| p.app_proxy_direct_cn = Some(true));
+        let direct_cn_plan = verge_effects(&direct_cn);
+        assert_eq!(
+            direct_cn_plan.before_commit,
+            [Effect::ClashConfig].into_iter().collect::<Effects>()
+        );
+        assert!(direct_cn_plan.after_commit.contains(&AfterCommit::FlushAppProxyDns));
     }
 
     fn clash_mapping(pairs: &[(&str, &str)]) -> serde_yaml_ng::Mapping {

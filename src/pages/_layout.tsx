@@ -1,7 +1,7 @@
 import { Paper, ThemeProvider } from '@mui/material'
 import dayjs from 'dayjs'
 import relativeTime from 'dayjs/plugin/relativeTime'
-import { useCallback, useEffect, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Outlet, useNavigate } from 'react-router'
 
 import { BaseErrorBoundary } from '@/components/base'
@@ -122,18 +122,27 @@ const Layout = () => {
     [navigate],
   )
 
+  const [backgroundTrafficReady, setBackgroundTrafficReady] = useState(false)
+
   useEventBus(handleNotice)
   usePendingFailures()
-  useBackgroundConnectionTracker()
+  useBackgroundConnectionTracker(backgroundTrafficReady)
 
   useEffect(() => {
+    let active = true
     void drainBackgroundDomainTraffic()
-      .then((deltas) => {
-        if (deltas.length > 0) {
-          mergeBackgroundDomainTraffic(deltas)
+      .then((drain) => {
+        if (drain.deltas.length > 0 || drain.activeBaselines.length > 0) {
+          mergeBackgroundDomainTraffic(drain)
         }
       })
       .catch(() => {})
+      .finally(() => {
+        if (active) setBackgroundTrafficReady(true)
+      })
+    return () => {
+      active = false
+    }
   }, [])
 
   useEffect(() => {

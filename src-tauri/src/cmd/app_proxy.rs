@@ -1,6 +1,6 @@
 use super::{CmdResult, StringifyErr as _};
 use crate::core::app_proxy::{self, AppProxyStatus, InstalledAppInfo};
-use crate::core::domain_traffic::{self, BackgroundDomainTrafficDelta};
+use crate::core::domain_traffic::{self, BackgroundDomainTrafficDrain};
 
 #[tauri::command]
 #[specta::specta]
@@ -26,6 +26,6 @@ pub async fn sync_app_proxy() -> CmdResult<AppProxyStatus> {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn drain_background_domain_traffic() -> CmdResult<Vec<BackgroundDomainTrafficDelta>> {
+pub async fn drain_background_domain_traffic() -> CmdResult<BackgroundDomainTrafficDrain> {
     Ok(domain_traffic::drain_deltas())
 }

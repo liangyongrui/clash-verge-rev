@@ -1,4 +1,12 @@
-import { Box, Stack, Tooltip, Typography, alpha, useTheme } from '@mui/material'
+import {
+  Box,
+  Stack,
+  Tooltip,
+  Typography,
+  alpha,
+  lighten,
+  useTheme,
+} from '@mui/material'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -173,9 +181,10 @@ export const DailyTrafficChart = ({
         sx={{
           display: 'flex',
           alignItems: 'flex-end',
-          gap: isDense ? 0.35 : 0.75,
+          gap: isDense ? 0.2 : 0.75,
           width: '100%',
-          overflowX: isDense ? 'auto' : 'visible',
+          overflow: 'visible',
+          pt: 0.5,
           pb: 0.25,
         }}
       >
@@ -188,6 +197,9 @@ export const DailyTrafficChart = ({
           const heightPct = total > 0 ? (total / maxTotal) * 100 : 0
           const proxyPct = total > 0 ? (proxyTotal / total) * 100 : 0
           const directPct = total > 0 ? (directTotal / total) * 100 : 0
+          const readablePrimary = isDark
+            ? lighten(theme.palette.primary.main, 0.35)
+            : theme.palette.primary.main
 
           const showTopValue =
             !isDense || isSelected || (total > 0 && day.date === peakDate)
@@ -198,6 +210,12 @@ export const DailyTrafficChart = ({
             index === 0 ||
             index === series.length - 1 ||
             index % 5 === 0
+          const denseLabelAlign =
+            index <= 1
+              ? { left: 0, transform: 'none' }
+              : index >= series.length - 2
+                ? { right: 0, transform: 'none' }
+                : { left: '50%', transform: 'translateX(-50%)' }
 
           const tooltipContent = (
             <Box sx={{ p: 0.25, minWidth: 180 }}>
@@ -223,7 +241,7 @@ export const DailyTrafficChart = ({
                 sx={{
                   display: 'block',
                   fontFamily: 'monospace',
-                  color: 'primary.light',
+                  color: '#90caf9',
                 }}
               >
                 {`${t('connections.domainStats.routeProxy')}: ${formatTraffic(proxyTotal)} (↑${formatTraffic(day.proxyUpload)} ↓${formatTraffic(day.proxyDownload)})`}
@@ -233,7 +251,7 @@ export const DailyTrafficChart = ({
                 sx={{
                   display: 'block',
                   fontFamily: 'monospace',
-                  color: 'success.light',
+                  color: '#a5d6a7',
                 }}
               >
                 {`${t('connections.domainStats.routeDirect')}: ${formatTraffic(directTotal)} (↑${formatTraffic(day.directUpload)} ↓${formatTraffic(day.directDownload)})`}
@@ -243,7 +261,7 @@ export const DailyTrafficChart = ({
                 sx={{
                   display: 'block',
                   mt: 0.5,
-                  opacity: 0.75,
+                  opacity: 0.8,
                   fontSize: 10.5,
                 }}
               >
@@ -274,16 +292,17 @@ export const DailyTrafficChart = ({
                 }}
                 sx={{
                   flex: 1,
-                  minWidth: isDense ? 16 : 36,
+                  minWidth: 0,
                   display: 'flex',
                   flexDirection: 'column',
                   alignItems: 'center',
                   gap: 0.35,
                   py: 0.5,
-                  px: isDense ? 0.15 : 0.4,
+                  px: isDense ? 0.1 : 0.4,
                   borderRadius: 1,
                   cursor: 'pointer',
                   userSelect: 'none',
+                  overflow: 'visible',
                   border: 1,
                   borderColor: isSelected
                     ? alpha(theme.palette.primary.main, 0.65)
@@ -299,26 +318,41 @@ export const DailyTrafficChart = ({
                   },
                 }}
               >
-                <Typography
-                  variant="caption"
-                  noWrap
+                <Box
                   sx={{
-                    fontFamily: 'monospace',
-                    fontSize: compact ? 10 : 10.5,
-                    lineHeight: 1.2,
-                    minHeight: 13,
-                    color:
-                      total > 0
-                        ? isSelected || isToday
-                          ? 'primary.main'
-                          : 'text.secondary'
-                        : 'text.disabled',
-                    fontWeight: isSelected || isToday ? 600 : 400,
-                    visibility: showTopValue ? 'visible' : 'hidden',
+                    position: 'relative',
+                    width: '100%',
+                    height: 14,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    overflow: 'visible',
                   }}
                 >
-                  {formatCompactTraffic(total)}
-                </Typography>
+                  {showTopValue && (
+                    <Typography
+                      variant="caption"
+                      sx={{
+                        position: isDense ? 'absolute' : 'static',
+                        ...(isDense ? denseLabelAlign : {}),
+                        whiteSpace: 'nowrap',
+                        fontFamily: 'monospace',
+                        fontSize: compact ? 10 : 10.5,
+                        lineHeight: 1.2,
+                        color:
+                          total > 0
+                            ? isSelected || isToday
+                              ? readablePrimary
+                              : 'text.secondary'
+                            : 'text.disabled',
+                        fontWeight: isSelected || isToday ? 600 : 400,
+                        pointerEvents: 'none',
+                      }}
+                    >
+                      {formatCompactTraffic(total)}
+                    </Typography>
+                  )}
+                </Box>
 
                 <Box
                   sx={{

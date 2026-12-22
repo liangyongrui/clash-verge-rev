@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { BaseDialog, DialogRef, Switch } from '@/components/base'
 import { useVerge } from '@/hooks/use-verge'
 import { showNotice } from '@/services/notice-service'
+import getSystem from '@/utils/get-system'
 
 import { useSettingDialog } from '../settings-search-context'
 
@@ -41,6 +42,18 @@ const HOTKEY_FUNC_LABELS: Record<(typeof HOTKEY_FUNC)[number], string> = {
     'settings.modals.hotkey.functions.entryLightweightMode',
   reactivate_profiles: 'settings.modals.hotkey.functions.reactivateProfiles',
 }
+
+const OS = getSystem()
+const MACOS_HIDDEN_HOTKEYS = new Set<string>([
+  'clash_mode_rule',
+  'clash_mode_global',
+  'clash_mode_direct',
+  'toggle_system_proxy',
+])
+const VISIBLE_HOTKEY_FUNC =
+  OS === 'macos'
+    ? HOTKEY_FUNC.filter((func) => !MACOS_HIDDEN_HOTKEYS.has(func))
+    : HOTKEY_FUNC
 
 const EMPTY_KEYS: string[] = []
 
@@ -130,7 +143,7 @@ export const HotkeyViewer = forwardRef<DialogRef>((props, ref) => {
         />
       </ItemWrapper>
 
-      {HOTKEY_FUNC.map((func) => (
+      {VISIBLE_HOTKEY_FUNC.map((func) => (
         <ItemWrapper key={func} data-setting-target={HOTKEY_FUNC_LABELS[func]}>
           <Typography>{t(HOTKEY_FUNC_LABELS[func])}</Typography>
           <HotkeyInput

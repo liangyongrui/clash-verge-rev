@@ -1,15 +1,18 @@
+use crate::core::app_proxy::APP_PROXY_DNS_OUTBOUND;
 use crate::core::handle;
 use crate::process::AsyncHandler;
 use chrono::Local;
 use clash_verge_logging::{Type, logging};
+use clash_verge_task::watch_task;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri_plugin_mihomo::models::Connection;
+use tokio::sync::watch;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_TRACKED_DOMAINS: usize = 500;
@@ -33,6 +36,26 @@ pub struct BackgroundDomainTrafficDelta {
     pub last_seen: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundActiveBaseline {
+    pub id: String,
+    pub domain: String,
+    pub is_direct: bool,
+    pub upload: u64,
+    pub download: u64,
+    pub day_key: String,
+    pub day_upload: u64,
+    pub day_download: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundDomainTrafficDrain {
+    pub deltas: Vec<BackgroundDomainTrafficDelta>,
+    pub active_baselines: Vec<BackgroundActiveBaseline>,
+}
+
 #[derive(Debug, Clone)]
 struct TrackedConn {
     domain: String,
@@ -42,6 +65,7 @@ struct TrackedConn {
     day_key: String,
     day_upload: u64,
     day_download: u64,
+    counted_in_deltas: bool,
 }
 
 #[derive(Default)]
@@ -50,8 +74,35 @@ struct CollectorState {
     seen_active: HashMap<String, TrackedConn>,
 }
 
+struct DeltaInput<'a> {
+    day_key: &'a str,
+    domain: &'a str,
+    is_ip: bool,
+    is_direct: bool,
+    route: &'a str,
+    outbound: &'a str,
+    now: u64,
+    delta_up: u64,
+    delta_down: u64,
+    count_new_conn: bool,
+}
+
 static STATE: LazyLock<Mutex<CollectorState>> = LazyLock::new(|| Mutex::new(CollectorState::default()));
-static RUNNING: AtomicBool = AtomicBool::new(false);
+static SESSION_GEN: AtomicU64 = AtomicU64::new(0);
+static SESSION_TX: LazyLock<watch::Sender<Option<u64>>> = LazyLock::new(|| {
+    let (tx, rx) = watch::channel::<Option<u64>>(None);
+    AsyncHandler::spawn(move || async move {
+        watch_task::run(rx, run_collector_session, |session_id| {
+            logging!(
+                error,
+                Type::Lightweight,
+                "Background domain traffic collector session {session_id} panicked"
+            );
+        })
+        .await;
+    });
+    tx
+});
 
 fn now_millis() -> u64 {
     SystemTime::now()
@@ -64,7 +115,7 @@ fn local_date_key() -> String {
 }
 
 fn should_skip(conn: &Connection) -> bool {
-    if conn.chains.iter().any(|c| c == "__tunless_dns__") {
+    if conn.chains.iter().any(|c| c == APP_PROXY_DNS_OUTBOUND) {
         return true;
     }
 
@@ -109,29 +160,16 @@ fn prune_if_needed(deltas: &mut HashMap<(String, String), BackgroundDomainTraffi
     deltas.retain(|k, _| keep.contains(k));
 }
 
-#[allow(clippy::too_many_arguments)]
-fn add_delta(
-    deltas: &mut HashMap<(String, String), BackgroundDomainTrafficDelta>,
-    day_key: &str,
-    domain: &str,
-    is_ip: bool,
-    is_direct: bool,
-    route: &str,
-    outbound: &str,
-    now: u64,
-    delta_up: u64,
-    delta_down: u64,
-    count_new_conn: bool,
-) {
-    if !count_new_conn && delta_up == 0 && delta_down == 0 {
+fn add_delta(deltas: &mut HashMap<(String, String), BackgroundDomainTrafficDelta>, input: DeltaInput<'_>) {
+    if !input.count_new_conn && input.delta_up == 0 && input.delta_down == 0 {
         return;
     }
 
-    let key = (day_key.to_owned(), domain.to_owned());
+    let key = (input.day_key.to_owned(), input.domain.to_owned());
     let entry = deltas.entry(key).or_insert_with(|| BackgroundDomainTrafficDelta {
-        date: day_key.to_owned(),
-        domain: domain.to_owned(),
-        is_ip,
+        date: input.day_key.to_owned(),
+        domain: input.domain.to_owned(),
+        is_ip: input.is_ip,
         upload: 0,
         download: 0,
         proxy_upload: 0,
@@ -139,33 +177,33 @@ fn add_delta(
         direct_upload: 0,
         direct_download: 0,
         connections: 0,
-        last_route: route.to_owned(),
-        last_proxy: if outbound.is_empty() && is_direct {
+        last_route: input.route.to_owned(),
+        last_proxy: if input.outbound.is_empty() && input.is_direct {
             "DIRECT".to_owned()
         } else {
-            outbound.to_owned()
+            input.outbound.to_owned()
         },
-        last_seen: now,
+        last_seen: input.now,
     });
 
-    if count_new_conn {
+    if input.count_new_conn {
         entry.connections = entry.connections.saturating_add(1);
     }
-    entry.upload = entry.upload.saturating_add(delta_up);
-    entry.download = entry.download.saturating_add(delta_down);
-    if is_direct {
-        entry.direct_upload = entry.direct_upload.saturating_add(delta_up);
-        entry.direct_download = entry.direct_download.saturating_add(delta_down);
+    entry.upload = entry.upload.saturating_add(input.delta_up);
+    entry.download = entry.download.saturating_add(input.delta_down);
+    if input.is_direct {
+        entry.direct_upload = entry.direct_upload.saturating_add(input.delta_up);
+        entry.direct_download = entry.direct_download.saturating_add(input.delta_down);
     } else {
-        entry.proxy_upload = entry.proxy_upload.saturating_add(delta_up);
-        entry.proxy_download = entry.proxy_download.saturating_add(delta_down);
+        entry.proxy_upload = entry.proxy_upload.saturating_add(input.delta_up);
+        entry.proxy_download = entry.proxy_download.saturating_add(input.delta_down);
     }
-    entry.last_route = route.to_owned();
-    if !outbound.is_empty() {
-        entry.last_proxy = outbound.to_owned();
+    entry.last_route = input.route.to_owned();
+    if !input.outbound.is_empty() {
+        entry.last_proxy = input.outbound.to_owned();
     }
-    if now >= entry.last_seen {
-        entry.last_seen = now;
+    if input.now >= entry.last_seen {
+        entry.last_seen = input.now;
     }
 }
 
@@ -195,6 +233,7 @@ fn ingest_snapshot(
                     day_key: day_key.to_owned(),
                     day_upload: 0,
                     day_download: 0,
+                    counted_in_deltas: false,
                 },
             );
             continue;
@@ -220,6 +259,7 @@ fn ingest_snapshot(
                     day_key: day_key.to_owned(),
                     day_upload: 0,
                     day_download: 0,
+                    counted_in_deltas: false,
                 },
             );
             continue;
@@ -243,6 +283,7 @@ fn ingest_snapshot(
                     day_key: day_key.to_owned(),
                     day_upload: 0,
                     day_download: 0,
+                    counted_in_deltas: false,
                 },
             );
             continue;
@@ -253,14 +294,14 @@ fn ingest_snapshot(
             .as_ref()
             .map_or(download, |p| download.saturating_sub(p.download));
 
-        // If SNI arrived after an initial IP-only snapshot, migrate prior bytes recorded in this collector.
+        // If SNI arrived after an initial IP-only snapshot, migrate prior bytes and connection count.
         if let Some(prev_conn) = prev.as_ref()
             && !prev_conn.domain.is_empty()
             && prev_conn.domain != domain
         {
             let migrated_up = prev_conn.day_upload;
             let migrated_down = prev_conn.day_download;
-            if migrated_up > 0 || migrated_down > 0 {
+            if prev_conn.counted_in_deltas {
                 let old_key = (prev_conn.day_key.clone(), prev_conn.domain.clone());
                 if let Some(old_entry) = state.deltas.get_mut(&old_key) {
                     old_entry.upload = old_entry.upload.saturating_sub(migrated_up);
@@ -282,18 +323,21 @@ fn ingest_snapshot(
             if prev_conn.day_key == day_key {
                 let total_day_up = migrated_up.saturating_add(new_delta_up);
                 let total_day_down = migrated_down.saturating_add(new_delta_down);
+                let should_count_conn = prev_conn.counted_in_deltas;
                 add_delta(
                     &mut state.deltas,
-                    day_key,
-                    &domain,
-                    is_ip,
-                    is_direct,
-                    route,
-                    &outbound,
-                    now,
-                    total_day_up,
-                    total_day_down,
-                    true,
+                    DeltaInput {
+                        day_key,
+                        domain: &domain,
+                        is_ip,
+                        is_direct,
+                        route,
+                        outbound: &outbound,
+                        now,
+                        delta_up: total_day_up,
+                        delta_down: total_day_down,
+                        count_new_conn: should_count_conn,
+                    },
                 );
                 state.seen_active.insert(
                     conn.id.clone(),
@@ -305,37 +349,42 @@ fn ingest_snapshot(
                         day_key: day_key.to_owned(),
                         day_upload: total_day_up,
                         day_download: total_day_down,
+                        counted_in_deltas: should_count_conn || total_day_up > 0 || total_day_down > 0,
                     },
                 );
             } else {
-                if migrated_up > 0 || migrated_down > 0 {
+                if prev_conn.counted_in_deltas {
                     add_delta(
                         &mut state.deltas,
-                        &prev_conn.day_key,
-                        &domain,
-                        is_ip,
-                        prev_conn.is_direct,
-                        if prev_conn.is_direct { "direct" } else { "proxy" },
-                        &outbound,
-                        now,
-                        migrated_up,
-                        migrated_down,
-                        true,
+                        DeltaInput {
+                            day_key: &prev_conn.day_key,
+                            domain: &domain,
+                            is_ip,
+                            is_direct: prev_conn.is_direct,
+                            route: if prev_conn.is_direct { "direct" } else { "proxy" },
+                            outbound: &outbound,
+                            now,
+                            delta_up: migrated_up,
+                            delta_down: migrated_down,
+                            count_new_conn: true,
+                        },
                     );
                 }
                 if new_delta_up > 0 || new_delta_down > 0 {
                     add_delta(
                         &mut state.deltas,
-                        day_key,
-                        &domain,
-                        is_ip,
-                        is_direct,
-                        route,
-                        &outbound,
-                        now,
-                        new_delta_up,
-                        new_delta_down,
-                        true,
+                        DeltaInput {
+                            day_key,
+                            domain: &domain,
+                            is_ip,
+                            is_direct,
+                            route,
+                            outbound: &outbound,
+                            now,
+                            delta_up: new_delta_up,
+                            delta_down: new_delta_down,
+                            count_new_conn: true,
+                        },
                     );
                     state.seen_active.insert(
                         conn.id.clone(),
@@ -347,6 +396,7 @@ fn ingest_snapshot(
                             day_key: day_key.to_owned(),
                             day_upload: new_delta_up,
                             day_download: new_delta_down,
+                            counted_in_deltas: true,
                         },
                     );
                 } else {
@@ -360,6 +410,7 @@ fn ingest_snapshot(
                             day_key: prev_conn.day_key.clone(),
                             day_upload: migrated_up,
                             day_download: migrated_down,
+                            counted_in_deltas: prev_conn.counted_in_deltas,
                         },
                     );
                 }
@@ -390,16 +441,18 @@ fn ingest_snapshot(
 
         add_delta(
             &mut state.deltas,
-            day_key,
-            &domain,
-            is_ip,
-            is_direct,
-            route,
-            &outbound,
-            now,
-            new_delta_up,
-            new_delta_down,
-            count_new_conn,
+            DeltaInput {
+                day_key,
+                domain: &domain,
+                is_ip,
+                is_direct,
+                route,
+                outbound: &outbound,
+                now,
+                delta_up: new_delta_up,
+                delta_down: new_delta_down,
+                count_new_conn,
+            },
         );
 
         state.seen_active.insert(
@@ -412,6 +465,7 @@ fn ingest_snapshot(
                 day_key: day_key.to_owned(),
                 day_upload: next_day_up,
                 day_download: next_day_down,
+                counted_in_deltas: true,
             },
         );
     }
@@ -420,41 +474,85 @@ fn ingest_snapshot(
     prune_if_needed(&mut state.deltas);
 }
 
-/// Start polling Mihomo connections while the WebView is destroyed in lightweight mode.
-pub fn start_background_collector() {
-    if RUNNING.swap(true, Ordering::AcqRel) {
-        return;
-    }
-
-    AsyncHandler::spawn(|| async {
-        // Seed baseline on entry so already-open connections only accrue new bytes during lightweight mode.
-        let mut seeded = false;
-        while RUNNING.load(Ordering::Acquire) {
-            match handle::Handle::mihomo().get_connections().await {
-                Ok(resp) => {
-                    let conns = resp.connections.unwrap_or_default();
-                    let mut state = STATE.lock();
-                    let day_key = local_date_key();
-                    ingest_snapshot(&mut state, &conns, now_millis(), &day_key, seeded);
-                    seeded = true;
+async fn run_collector_session(session_id: u64, mut updates: watch::Receiver<Option<u64>>) {
+    // Seed baseline on entry so already-open connections only accrue new bytes during lightweight mode.
+    let mut seeded = false;
+    while *updates.borrow() == Some(session_id) {
+        let fetch = tokio::select! {
+            biased;
+            changed = updates.changed() => {
+                if changed.is_err() || *updates.borrow() != Some(session_id) {
+                    break;
                 }
-                Err(err) => {
-                    logging!(debug, Type::Lightweight, "Background domain traffic poll skipped: {err}");
+                continue;
+            }
+            resp = handle::Handle::mihomo().get_connections() => resp,
+        };
+
+        // Re-check session validity after the async fetch so a stopped session never mutates state.
+        if *updates.borrow() != Some(session_id) {
+            break;
+        }
+
+        match fetch {
+            Ok(resp) => {
+                let conns = resp.connections.unwrap_or_default();
+                let mut state = STATE.lock();
+                if *updates.borrow() != Some(session_id) {
+                    break;
+                }
+                let day_key = local_date_key();
+                ingest_snapshot(&mut state, &conns, now_millis(), &day_key, seeded);
+                seeded = true;
+            }
+            Err(err) => {
+                logging!(debug, Type::Lightweight, "Background domain traffic poll skipped: {err}");
+            }
+        }
+
+        tokio::select! {
+            biased;
+            changed = updates.changed() => {
+                if changed.is_err() || *updates.borrow() != Some(session_id) {
+                    break;
                 }
             }
-            tokio::time::sleep(POLL_INTERVAL).await;
+            () = tokio::time::sleep(POLL_INTERVAL) => {}
         }
-    });
+    }
+}
+
+/// Start polling Mihomo connections while the WebView is destroyed in lightweight mode.
+pub fn start_background_collector() {
+    let next_id = SESSION_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+    let _ = SESSION_TX.send(Some(next_id));
 }
 
 pub fn stop_background_collector() {
-    RUNNING.store(false, Ordering::Release);
-    STATE.lock().seen_active.clear();
+    let _ = SESSION_TX.send(None);
 }
 
-pub fn drain_deltas() -> Vec<BackgroundDomainTrafficDelta> {
+pub fn drain_deltas() -> BackgroundDomainTrafficDrain {
     let mut state = STATE.lock();
-    state.deltas.drain().map(|(_, v)| v).collect()
+    let deltas = state.deltas.drain().map(|(_, v)| v).collect();
+    let active_baselines = state
+        .seen_active
+        .drain()
+        .map(|(id, tracked)| BackgroundActiveBaseline {
+            id,
+            domain: tracked.domain,
+            is_direct: tracked.is_direct,
+            upload: tracked.upload,
+            download: tracked.download,
+            day_key: tracked.day_key,
+            day_upload: tracked.day_upload,
+            day_download: tracked.day_download,
+        })
+        .collect();
+    BackgroundDomainTrafficDrain {
+        deltas,
+        active_baselines,
+    }
 }
 
 #[cfg(test)]
@@ -580,5 +678,58 @@ mod tests {
         assert_eq!(resolved.upload, 200);
         assert_eq!(resolved.download, 500);
         assert_eq!(resolved.connections, 1);
+    }
+
+    #[test]
+    fn migrates_zero_byte_ip_connection_without_ghost_bucket_and_preserves_seeded_count() {
+        let mut state = CollectorState::default();
+
+        // Case 1: New 0-byte IP connection later resolves SNI -> ghost IP bucket must be removed.
+        ingest_snapshot(
+            &mut state,
+            &[make_conn("c3", "", 0, 0, "US-01")],
+            1000,
+            "2026-12-19",
+            true,
+        );
+        assert!(state.deltas.contains_key(&("2026-12-19".to_owned(), "142.251.156.2".to_owned())));
+        ingest_snapshot(
+            &mut state,
+            &[make_conn("c3", "zero.example.com", 100, 200, "US-01")],
+            2000,
+            "2026-12-19",
+            true,
+        );
+        assert!(!state.deltas.contains_key(&("2026-12-19".to_owned(), "142.251.156.2".to_owned())));
+        let zero = state
+            .deltas
+            .get(&("2026-12-19".to_owned(), "zero.example.com".to_owned()))
+            .expect("zero.example.com missing");
+        assert_eq!(zero.connections, 1);
+        assert_eq!(zero.upload, 100);
+        assert_eq!(zero.download, 200);
+
+        // Case 2: Seeded IP connection (not counted in deltas) later resolves SNI -> should not add +1 conn.
+        ingest_snapshot(
+            &mut state,
+            &[make_conn("c4", "", 500, 1000, "US-01")],
+            3000,
+            "2026-12-19",
+            false,
+        );
+        ingest_snapshot(
+            &mut state,
+            &[make_conn("c4", "seeded.example.com", 650, 1400, "US-01")],
+            4000,
+            "2026-12-19",
+            true,
+        );
+        let seeded = state
+            .deltas
+            .get(&("2026-12-19".to_owned(), "seeded.example.com".to_owned()))
+            .expect("seeded.example.com missing");
+        assert_eq!(seeded.connections, 0);
+        assert_eq!(seeded.upload, 150);
+        assert_eq!(seeded.download, 400);
     }
 }

@@ -53,7 +53,7 @@ async fn ensure_effect(
             manager.update_config_in_patch(update).await?;
         }
         Effect::AppProxy => {
-            crate::core::app_proxy::sync_from_config().await?;
+            crate::core::app_proxy::sync_from_draft_in_tx().await?;
         }
         Effect::Autostart => autostart::update_launch().await?,
         Effect::Language => {
@@ -134,6 +134,7 @@ pub(super) async fn apply(config_write: &MutexGuard<'_, ()>, patch: Patch<'_>, e
         Patch::Clash(patch) => clash.edit_draft(|draft| draft.patch_config(patch)),
     }
     let mut clash_config_applied = false;
+    let mut app_proxy_applied = false;
     let result: Result<()> = async {
         for effect in effects.before_commit.iter().copied() {
             let result = Box::pin(ensure_effect(effect, verge_patch, manager, &update)).await;
@@ -144,6 +145,8 @@ pub(super) async fn apply(config_write: &MutexGuard<'_, ()>, patch: Patch<'_>, e
                 result?;
                 if effect == Effect::ClashConfig {
                     clash_config_applied = true;
+                } else if effect == Effect::AppProxy {
+                    app_proxy_applied = true;
                 }
             }
         }
@@ -173,9 +176,21 @@ pub(super) async fn apply(config_write: &MutexGuard<'_, ()>, patch: Patch<'_>, e
                 }
             }
         }
-        if !core_restored && !Arc::ptr_eq(&original_runtime, &runtime.data_arc()) {
-            announce(Refresh::Clash);
-            // The Core already loaded this runtime; restoring its file would only hide that state.
+        if app_proxy_applied
+            && let Err(app_proxy_err) = crate::core::app_proxy::sync_from_config().await
+        {
+            clash_verge_logging::logging!(
+                warn,
+                Type::Core,
+                "Failed to roll back Tunless app proxy state after patch failure: {app_proxy_err:#}"
+            );
+        }
+        if core_restored || !Arc::ptr_eq(&original_runtime, &runtime.data_arc()) {
+            if !core_restored {
+                announce(Refresh::Clash);
+            }
+            // The Core already loaded this runtime (either rolled-back or newly applied); restoring the
+            // pre-patch snapshot would overwrite the file currently active in Mihomo.
             let runtime_path = crate::utils::dirs::app_home_dir()?.join(crate::constants::files::RUNTIME_CONFIG);
             snapshots.retain(|snapshot| snapshot.path != runtime_path);
         }
@@ -190,22 +205,31 @@ pub(super) async fn apply(config_write: &MutexGuard<'_, ()>, patch: Patch<'_>, e
             if patch.auto_check_update == Some(false) {
                 SilentUpdater::global().discard_pending().await;
             }
-            if let Some(bypass) = patch.app_proxy_bypass_domains.as_deref()
-                && crate::core::app_proxy::is_app_proxy_active(&verge.data_arc())
-            {
-                let entries = crate::core::app_proxy::normalize_bypass_entries(bypass);
-                if !entries.is_empty() {
-                    crate::process::AsyncHandler::spawn(move || async move {
-                        crate::core::app_proxy::close_connections_for_bypass(&entries).await;
-                    });
-                }
-            }
             if effects.before_commit.contains(&Effect::ClashConfig) {
                 announce(Refresh::Clash);
             }
             for effect in effects.after_commit {
                 match effect {
                     AfterCommit::BackupSettings => auto_backup::publish_settings(&verge.data_arc()),
+                    AfterCommit::CloseBypassedConnections => {
+                        if let Some(bypass) = patch.app_proxy_bypass_domains.as_deref()
+                            && crate::core::app_proxy::is_app_proxy_active(&verge.data_arc())
+                        {
+                            let entries = crate::core::app_proxy::normalize_bypass_entries(bypass);
+                            if !entries.is_empty() {
+                                crate::process::AsyncHandler::spawn(move || async move {
+                                    crate::core::app_proxy::close_connections_for_bypass(&entries).await;
+                                });
+                            }
+                        }
+                    }
+                    AfterCommit::FlushAppProxyDns => {
+                        if crate::core::app_proxy::is_app_proxy_active(&verge.data_arc()) {
+                            crate::process::AsyncHandler::spawn(|| async {
+                                crate::core::app_proxy::flush_user_dns_cache().await;
+                            });
+                        }
+                    }
                 }
             }
             announce(Refresh::Verge);

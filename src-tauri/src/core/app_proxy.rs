@@ -1,16 +1,27 @@
 use crate::config::{Config, IVerge, MixedPort};
 use crate::core::handle;
+use crate::process::AsyncHandler;
 use anyhow::{Context as _, Result, anyhow};
 use clash_verge_logging::{Type, logging};
+use clash_verge_task::retry::{RetryError, RetryPolicy, retry};
+use clash_verge_task::scheduled_task::{self, CoalescingJob};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashSet};
+#[cfg(target_os = "macos")]
+use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::path::{Path, PathBuf};
+use std::num::NonZeroUsize;
+use std::path::Path;
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
 use std::sync::LazyLock;
 use tokio::net::TcpStream;
 use tokio::process::Command;
 use tokio::sync::Mutex;
 use tokio::time::{Duration, sleep, timeout};
+
+pub const APP_PROXY_DNS_OUTBOUND: &str = "__tunless_dns__";
+pub const APP_PROXY_OUTBOUND_ALIAS: &str = "__tunless_outbound__";
 
 #[cfg(target_os = "macos")]
 pub const TUNLESS_BINARY_PATH: &str = "/Applications/Tunless.app/Contents/MacOS/Tunless";
@@ -20,10 +31,22 @@ pub const TUNLESS_BINARY_PATH: &str = "";
 const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 const START_TIMEOUT: Duration = Duration::from_secs(35);
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
-const UPSTREAM_WAIT_ATTEMPTS: usize = 15;
+const UPSTREAM_WAIT_ATTEMPTS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(14);
 const UPSTREAM_WAIT_INTERVAL: Duration = Duration::from_millis(200);
 
 static APP_PROXY_SYNC_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
+static RESYNC_JOB: LazyLock<CoalescingJob> = LazyLock::new(|| {
+    AsyncHandler::start_driver(scheduled_task::coalescing(resync_if_enabled, || {
+        logging!(error, Type::Core, "app proxy coalesced resync panicked");
+    }))
+});
+
+fn tunless_command() -> Command {
+    let mut cmd = Command::new(TUNLESS_BINARY_PATH);
+    cmd.kill_on_drop(true);
+    cmd
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct InstalledAppInfo {
@@ -360,24 +383,30 @@ pub async fn resolve_upstream_port() -> u16 {
 
 async fn wait_for_upstream_ready(port: u16) -> Result<()> {
     let addr = format!("127.0.0.1:{port}");
-    for _ in 0..UPSTREAM_WAIT_ATTEMPTS {
-        if let Ok(Ok(_)) = timeout(Duration::from_millis(300), TcpStream::connect(&addr)).await {
-            return Ok(());
+    let policy = RetryPolicy::fixed(UPSTREAM_WAIT_ATTEMPTS, UPSTREAM_WAIT_INTERVAL);
+    retry(policy, |_| {
+        let addr = addr.clone();
+        async move {
+            match timeout(Duration::from_millis(300), TcpStream::connect(&addr)).await {
+                Ok(Ok(_)) => Ok(()),
+                _ => Err(RetryError::Retry(())),
+            }
         }
-        sleep(UPSTREAM_WAIT_INTERVAL).await;
-    }
-    Err(anyhow!(
-        "Mihomo mixed-port {addr} did not become ready in time; cannot start Tunless app proxy"
-    ))
+    })
+    .await
+    .map_err(|()| {
+        anyhow!("Mihomo mixed-port {addr} did not become ready in time; cannot start Tunless app proxy")
+    })
 }
 
 pub async fn get_status() -> AppProxyStatus {
-    let verge = Config::verge().await.latest_arc();
+    let verge = Config::verge().await.data_arc();
+    let supported = is_supported();
     let apps = verge
         .app_proxy_apps
         .as_deref()
         .map_or_default(normalize_app_entries);
-    let enabled = verge.enable_app_proxy_mode.unwrap_or(false) && !apps.is_empty();
+    let enabled = supported && verge.enable_app_proxy_mode.unwrap_or(false) && !apps.is_empty();
     let target_group = verge
         .app_proxy_group
         .as_deref()
@@ -386,7 +415,6 @@ pub async fn get_status() -> AppProxyStatus {
         .map(str::to_owned);
     drop(verge);
 
-    let supported = is_supported();
     let tunless_installed = is_tunless_installed();
     let mut result = AppProxyStatus {
         supported,
@@ -412,7 +440,7 @@ pub async fn get_status() -> AppProxyStatus {
         return result;
     }
 
-    match timeout(STATUS_TIMEOUT, Command::new(TUNLESS_BINARY_PATH).arg("status").output()).await {
+    match timeout(STATUS_TIMEOUT, tunless_command().arg("status").output()).await {
         Ok(Ok(output)) => {
             let stdout = String::from_utf8_lossy(&output.stdout);
             if let Ok(parsed) = serde_json::from_str::<TunlessStatusJson>(&stdout) {
@@ -441,17 +469,25 @@ pub async fn get_status() -> AppProxyStatus {
     result
 }
 
+/// Sync Tunless from the committed Verge configuration.
 pub async fn sync_from_config() -> Result<()> {
     let _guard = APP_PROXY_SYNC_LOCK.lock().await;
-    sync_from_config_locked().await
+    let verge = Config::verge().await.data_arc();
+    sync_from_verge_locked(&verge).await
 }
 
-async fn sync_from_config_locked() -> Result<()> {
+/// Sync Tunless from the in-flight Verge draft inside a config transaction.
+pub(crate) async fn sync_from_draft_in_tx() -> Result<()> {
+    let _guard = APP_PROXY_SYNC_LOCK.lock().await;
+    let verge = Config::verge().await.latest_arc();
+    sync_from_verge_locked(&verge).await
+}
+
+async fn sync_from_verge_locked(verge: &IVerge) -> Result<()> {
     if !is_supported() {
         return Ok(());
     }
 
-    let verge = Config::verge().await.latest_arc();
     let enabled = verge.enable_app_proxy_mode.unwrap_or(false);
     let apps = verge
         .app_proxy_apps
@@ -461,10 +497,9 @@ async fn sync_from_config_locked() -> Result<()> {
         .app_proxy_bypass_domains
         .as_deref()
         .map_or_default(normalize_bypass_entries);
-    drop(verge);
 
     if !enabled || apps.is_empty() {
-        stop_best_effort_locked().await;
+        stop_best_effort_locked(STOP_TIMEOUT).await;
         return Ok(());
     }
 
@@ -480,7 +515,7 @@ async fn sync_from_config_locked() -> Result<()> {
     sleep(Duration::from_millis(300)).await;
 
     let upstream = format!("127.0.0.1:{port}");
-    let mut cmd = Command::new(TUNLESS_BINARY_PATH);
+    let mut cmd = tunless_command();
     cmd.args([
         "start",
         "--preset",
@@ -538,15 +573,33 @@ async fn sync_from_config_locked() -> Result<()> {
 
 pub async fn stop_best_effort() {
     let _guard = APP_PROXY_SYNC_LOCK.lock().await;
-    stop_best_effort_locked().await;
+    stop_best_effort_locked(STOP_TIMEOUT).await;
 }
 
-async fn stop_best_effort_locked() {
+/// Bounded stop for session-ending cleanup so an in-flight `Tunless start` cannot starve core shutdown.
+pub async fn stop_best_effort_bounded(lock_budget: Duration, stop_budget: Duration) {
+    if !is_tunless_installed() {
+        return;
+    }
+    match timeout(lock_budget, APP_PROXY_SYNC_LOCK.lock()).await {
+        Ok(_guard) => stop_best_effort_locked(stop_budget).await,
+        Err(_) => {
+            logging!(
+                warn,
+                Type::Core,
+                "App proxy sync lock busy during session ending; issuing bounded Tunless stop without lock"
+            );
+            stop_best_effort_locked(stop_budget).await;
+        }
+    }
+}
+
+async fn stop_best_effort_locked(stop_budget: Duration) {
     if !is_tunless_installed() {
         return;
     }
 
-    match timeout(STOP_TIMEOUT, Command::new(TUNLESS_BINARY_PATH).arg("stop").output()).await {
+    match timeout(stop_budget, tunless_command().arg("stop").output()).await {
         Ok(Ok(output)) if output.status.success() => {
             logging!(info, Type::Core, "Tunless app proxy stopped");
         }
@@ -563,13 +616,21 @@ async fn stop_best_effort_locked() {
     }
 }
 
+/// Schedule a coalesced background resync when holding core locks (e.g., `lifecycle_lock`).
+pub fn request_resync_if_enabled() {
+    if !is_supported() {
+        return;
+    }
+    RESYNC_JOB.request();
+}
+
 /// Re-sync Tunless after a core restart, mixed-port change, or macOS network change
 /// if App Proxy mode is active and Tunless is stopped, degraded, or pointing at a stale port.
 pub async fn resync_if_enabled() {
     if !is_supported() {
         return;
     }
-    let verge = Config::verge().await.latest_arc();
+    let verge = Config::verge().await.data_arc();
     let active = is_app_proxy_active(&verge);
     drop(verge);
 
@@ -607,7 +668,7 @@ pub async fn sync_on_startup() {
     if !is_supported() {
         return;
     }
-    let verge = Config::verge().await.latest_arc();
+    let verge = Config::verge().await.data_arc();
     let active = is_app_proxy_active(&verge);
     drop(verge);
 
@@ -629,14 +690,12 @@ pub async fn sync_on_startup() {
     }
 }
 
-async fn flush_user_dns_cache() {
+pub async fn flush_user_dns_cache() {
     #[cfg(target_os = "macos")]
     {
-        let _ = timeout(
-            Duration::from_secs(2),
-            Command::new("/usr/bin/dscacheutil").arg("-flushcache").output(),
-        )
-        .await;
+        let mut cmd = Command::new("/usr/bin/dscacheutil");
+        cmd.arg("-flushcache").kill_on_drop(true);
+        let _ = timeout(Duration::from_secs(2), cmd.output()).await;
     }
 }
 

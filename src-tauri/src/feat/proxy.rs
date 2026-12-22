@@ -17,9 +17,23 @@ use std::env;
 use tauri_plugin_clipboard_manager::ClipboardExt as _;
 
 pub async fn toggle_system_proxy() -> Option<bool> {
-    let verge = Config::verge().await;
-    let current = verge.latest_arc().enable_system_proxy.unwrap_or(false);
-    let auto_close_connection = verge.latest_arc().auto_close_connection.unwrap_or(false);
+    let verge = Config::verge().await.data_arc();
+    let current = verge.enable_system_proxy.unwrap_or(false);
+    let auto_close_connection = verge.auto_close_connection.unwrap_or(false);
+    drop(verge);
+
+    let requested = !current;
+    // macOS custom build replaces System Proxy with TUN-less App Proxy + Global TUN fallback.
+    #[cfg(target_os = "macos")]
+    if requested {
+        logging!(
+            info,
+            Type::ProxyMode,
+            "Ignoring system proxy enable request in macOS App Proxy build"
+        );
+        let _ = crate::core::tray::Tray::global().update_menu().await;
+        return Some(false);
+    }
 
     if current
         && auto_close_connection
@@ -32,12 +46,12 @@ pub async fn toggle_system_proxy() -> Option<bool> {
         );
     }
 
-    let requested = !current;
     let patch_result = notification::asking_for(
         toggle_operation(requested),
         Box::pin(super::patch_verge(
             &IVerge {
                 enable_system_proxy: Some(requested),
+                enable_app_proxy_mode: requested.then_some(false),
                 ..IVerge::default()
             },
             false,
@@ -49,6 +63,7 @@ pub async fn toggle_system_proxy() -> Option<bool> {
         Ok(_) => Some(requested),
         Err(err) => {
             logging!(error, Type::ProxyMode, "toggle system proxy failed: {err:#}");
+            let _ = crate::core::tray::Tray::global().update_menu().await;
             report_toggle_failure(&err).await;
             None
         }
@@ -72,7 +87,7 @@ const fn toggle_operation(requested: bool) -> FailedOperation {
 }
 
 pub async fn toggle_tun_mode(not_save_file: Option<bool>) -> bool {
-    let current = Config::verge().await.latest_arc().enable_tun_mode.unwrap_or(false);
+    let current = Config::verge().await.data_arc().enable_tun_mode.unwrap_or(false);
     let enable = !current;
 
     match super::patch_verge(
@@ -89,17 +104,18 @@ pub async fn toggle_tun_mode(not_save_file: Option<bool>) -> bool {
         Ok(_) => {
             announce(Refresh::Verge);
             // Reconciliation may immediately disable unavailable TUN; report the resulting state.
-            Config::verge().await.latest_arc().enable_tun_mode.unwrap_or(false)
+            Config::verge().await.data_arc().enable_tun_mode.unwrap_or(false)
         }
         Err(err) => {
             logging!(error, Type::ProxyMode, "toggle tun mode failed: {err:#}");
+            let _ = crate::core::tray::Tray::global().update_menu().await;
             current
         }
     }
 }
 
 pub async fn toggle_app_proxy_mode() -> bool {
-    let verge = Config::verge().await.latest_arc();
+    let verge = Config::verge().await.data_arc();
     let current = verge.enable_app_proxy_mode.unwrap_or(false);
     let has_apps = verge
         .app_proxy_apps
@@ -109,7 +125,12 @@ pub async fn toggle_app_proxy_mode() -> bool {
 
     let enable = !current;
     if enable && !has_apps {
-        WindowManager::show_main_window().await;
+        if crate::core::lightweight::is_in_lightweight_mode() {
+            let _ = crate::core::lightweight::exit_lightweight_mode().await;
+        } else {
+            WindowManager::show_main_window().await;
+        }
+        let _ = crate::core::tray::Tray::global().update_menu().await;
         return false;
     }
 
@@ -128,22 +149,25 @@ pub async fn toggle_app_proxy_mode() -> bool {
             announce(Refresh::Verge);
             Config::verge()
                 .await
-                .latest_arc()
+                .data_arc()
                 .enable_app_proxy_mode
                 .unwrap_or(false)
         }
         Err(err) => {
             logging!(error, Type::ProxyMode, "toggle app proxy mode failed: {err:#}");
+            let _ = crate::core::tray::Tray::global().update_menu().await;
             current
         }
     }
 }
 
-/// Keep macOS emergency TUN fallback consistent across Homepage, Settings, Tray, Hotkey, and Service Restore:
-/// - Turning TUN on switches Clash mode to `global` and aligns `GLOBAL` outbound to the app-proxy group's active node.
-/// - Turning TUN off (when App Proxy isn't taking over) restores Clash mode back from `global` to `rule`.
+/// Enforce macOS custom mode invariants across Homepage, Settings, Tray, Hotkey, and TUN reconciliation:
+/// - When Global TUN fallback is active (and App Proxy is not), switch Clash mode to `global` and align
+///   `GLOBAL` outbound to the app-proxy group's active node.
+/// - Whenever Global TUN is inactive (either App Proxy took over or all modes are off), restore persisted
+///   Clash mode back to `rule` so neither `global` nor `direct` can ever linger with the mode bar hidden.
 #[cfg(target_os = "macos")]
-pub(super) async fn sync_macos_tun_clash_mode(requested_tun: bool) {
+pub(super) async fn sync_macos_mode_invariants(requested_tun: Option<bool>) {
     let verge = Config::verge().await.data_arc();
     let tun_active = verge.enable_tun_mode.unwrap_or(false);
     let app_proxy_active = crate::core::app_proxy::is_app_proxy_active(&verge);
@@ -155,7 +179,7 @@ pub(super) async fn sync_macos_tun_clash_mode(requested_tun: bool) {
         .map(str::to_owned);
     drop(verge);
 
-    if requested_tun && tun_active && !app_proxy_active {
+    if requested_tun == Some(true) && tun_active && !app_proxy_active {
         if let Err(err) = super::change_clash_mode("global".into()).await {
             logging!(
                 warn,
@@ -165,7 +189,7 @@ pub(super) async fn sync_macos_tun_clash_mode(requested_tun: bool) {
             return;
         }
         align_global_outbound_to_app_proxy_group(configured_group.as_deref()).await;
-    } else if !requested_tun && !tun_active && !app_proxy_active {
+    } else if !tun_active {
         let current_mode = Config::clash()
             .await
             .data_arc()
@@ -174,13 +198,13 @@ pub(super) async fn sync_macos_tun_clash_mode(requested_tun: bool) {
             .and_then(serde_yaml_ng::Value::as_str)
             .unwrap_or_default()
             .to_ascii_lowercase();
-        if current_mode == "global"
+        if current_mode != "rule"
             && let Err(err) = super::change_clash_mode("rule".into()).await
         {
             logging!(
                 warn,
                 Type::ProxyMode,
-                "Failed to restore Clash mode to rule after disabling macOS TUN fallback: {err}"
+                "Failed to restore Clash mode to rule after leaving macOS TUN fallback: {err}"
             );
         }
     }
@@ -188,26 +212,64 @@ pub(super) async fn sync_macos_tun_clash_mode(requested_tun: bool) {
 
 #[cfg(target_os = "macos")]
 async fn align_global_outbound_to_app_proxy_group(configured_group: Option<&str>) {
+    use crate::core::app_proxy::{APP_PROXY_DNS_OUTBOUND, APP_PROXY_OUTBOUND_ALIAS};
+
     let mihomo = handle::Handle::mihomo();
     let Ok(proxies_resp) = mihomo.get_proxies().await else {
         return;
     };
     let proxies = &proxies_resp.proxies;
+
+    // Resolve selector group deterministically following runtime `proxy-groups` order instead of HashMap order.
+    let ordered_group_names: Vec<String> = Config::runtime()
+        .await
+        .data_arc()
+        .config
+        .as_ref()
+        .and_then(|cfg| cfg.get("proxy-groups"))
+        .and_then(serde_yaml_ng::Value::as_sequence)
+        .map(|seq| {
+            seq.iter()
+                .filter_map(|item| item.as_mapping()?.get("name")?.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let is_selectable_group = |name: &str| {
+        name != "GLOBAL"
+            && name != APP_PROXY_OUTBOUND_ALIAS
+            && name != APP_PROXY_DNS_OUTBOUND
+            && proxies
+                .get(name)
+                .is_some_and(|p| p.proxy_type == tauri_plugin_mihomo::models::ProxyType::Selector)
+    };
+
     let group_now = configured_group
         .and_then(|name| proxies.get(name))
         .and_then(|p| p.now.as_deref())
         .or_else(|| {
-            proxies
+            ordered_group_names
                 .iter()
-                .find(|(name, p)| {
-                    name.as_str() != "GLOBAL"
-                        && name.as_str() != "__tunless_outbound__"
-                        && p.proxy_type == tauri_plugin_mihomo::models::ProxyType::Selector
-                })
-                .and_then(|(_, p)| p.now.as_deref())
+                .find(|name| is_selectable_group(name))
+                .and_then(|name| proxies.get(name.as_str()))
+                .and_then(|p| p.now.as_deref())
+        })
+        .or_else(|| {
+            let mut names: Vec<&str> = proxies
+                .keys()
+                .map(String::as_str)
+                .filter(|name| is_selectable_group(name))
+                .collect();
+            names.sort_unstable();
+            names
+                .first()
+                .and_then(|name| proxies.get(*name))
+                .and_then(|p| p.now.as_deref())
         });
 
-    let Some(target_node) = group_now.filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case("DIRECT") && !n.eq_ignore_ascii_case("REJECT")) else {
+    let Some(target_node) = group_now
+        .filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case("DIRECT") && !n.eq_ignore_ascii_case("REJECT"))
+    else {
         return;
     };
 
@@ -219,6 +281,7 @@ async fn align_global_outbound_to_app_proxy_group(configured_group: Option<&str>
         );
     } else {
         announce(Refresh::Proxies);
+        let _ = crate::core::tray::Tray::global().update_menu().await;
     }
 }
 

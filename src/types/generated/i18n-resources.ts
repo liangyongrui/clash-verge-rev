@@ -49,6 +49,8 @@ export interface TranslationResources {
         dailyTotalLabel: string
         directTotal: string
         empty: string
+        emptyFilter: string
+        emptyRange: string
         filterAll: string
         filterDirect: string
         filterProxy: string
@@ -58,6 +60,8 @@ export interface TranslationResources {
         rangeAll: string
         rangeToday: string
         reset: string
+        resetAllConfirmBody: string
+        resetAllConfirmTitle: string
         resetAllHistory: string
         resetSelectedDay: string
         routeDirect: string
@@ -81,6 +85,7 @@ export interface TranslationResources {
         addAndApply: string
         allSubdomains: string
         applyFailed: string
+        appProxyRulesDisabledHint: string
         connectionHost: string
         destination: string
         destinationHint: string
@@ -151,7 +156,8 @@ export interface TranslationResources {
           nodeSortDelayTooltip: string
           nodeTestingDelay: string
           noNodes: string
-          outboundGroup: string
+          outboundAutoGroupHint: string
+          outboundGlobalLabel: string
           outboundNode: string
           preserveProfileRulesDisabledNotice: string
           preserveProfileRulesEnabledNotice: string
@@ -161,6 +167,7 @@ export interface TranslationResources {
           resyncEngine: string
           resyncSuccess: string
           searchPlaceholder: string
+          statusChecking: string
           statusDegraded: string
           statusRunning: string
           statusRunningSimple: string
@@ -251,8 +258,6 @@ export interface TranslationResources {
         }
         proxyTun: {
           status: {
-            appProxyDisabled: string
-            appProxyEnabled: string
             systemProxyDisabled: string
             systemProxyEnabled: string
             tunModeDisabled: string
@@ -260,7 +265,6 @@ export interface TranslationResources {
             tunModeServiceRequired: string
           }
           tooltips: {
-            appProxy: string
             systemProxy: string
             tunMode: string
           }

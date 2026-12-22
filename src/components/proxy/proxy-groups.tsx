@@ -30,6 +30,7 @@ import {
   type ProxyGroupView,
   type ResolvedProxyMember,
 } from '@/types/proxy-view'
+import { isInternalAppProxyGroup } from '@/utils/app-proxy-bypass'
 import { debugLog } from '@/utils/debug'
 
 import type { ProxyChainItem } from './proxy-chain-model'
@@ -215,7 +216,9 @@ function ChainProxyGroups(props: {
     const groups = proxyView?.groups
     if (!groups) return []
     return groups.filter(
-      (group) => group.type === 'Selector' || group.type === 'URLTest',
+      (group) =>
+        (group.type === 'Selector' || group.type === 'URLTest') &&
+        !isInternalAppProxyGroup(group.name),
     )
   }, [proxyView?.groups])
 

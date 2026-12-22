@@ -46,6 +46,13 @@ const tun = {
   dialog: 'tun-viewer',
 } satisfies GroupDefaults
 
+const appProxy = {
+  section: 'settings.sections.system.title',
+  path: 'settings.modals.appProxy.title',
+  dialog: 'app-proxy-viewer',
+  aliases: 'app proxy tunless 应用代理 无TUN 豁免 代理应用',
+} satisfies GroupDefaults
+
 const sysproxy = {
   section: 'settings.sections.system.title',
   path: 'settings.modals.sysproxy.title',
@@ -239,19 +246,74 @@ const settingsCatalog: readonly SettingEntry[] = [
     },
   }),
   ...group(system, {
-    'settings.sections.system.toggles.systemProxy': 'system proxy 系统代理',
+    'settings.sections.system.toggles.appProxy': {
+      aliases: 'app proxy tunless 应用代理 无TUN',
+      platforms: ['macos'],
+    },
+    'settings.sections.system.toggles.systemProxy': {
+      aliases: 'system proxy 系统代理',
+      platforms: ['windows', 'linux'],
+    },
+  }),
+  ...group(appProxy, {
+    'settings.modals.appProxy.fields.proxyGroup': {
+      aliases: 'proxy group outbound 出口节点 代理组',
+      platforms: ['macos'],
+    },
+    'settings.modals.appProxy.fields.addApp': {
+      aliases: 'proxied apps 添加应用',
+      platforms: ['macos'],
+    },
+    'settings.modals.appProxy.fields.directCn': {
+      aliases: 'direct cn 国内直连',
+      platforms: ['macos'],
+    },
+    'settings.modals.appProxy.fields.preserveProfileRules': {
+      aliases: 'preserve profile rules 沿用订阅分流规则',
+      platforms: ['macos'],
+    },
+    'settings.modals.appProxy.fields.addBypass': {
+      aliases: 'bypass domains 直连分流 豁免域名',
+      platforms: ['macos'],
+    },
   }),
   ...group(sysproxy, {
-    'settings.modals.sysproxy.fields.proxyHost': 'proxy host',
-    'settings.modals.sysproxy.fields.usePacMode': 'use pac mode',
-    'settings.modals.sysproxy.fields.proxyGuard': 'proxy guard',
-    'settings.modals.sysproxy.fields.guardDuration': 'guard duration',
-    'settings.modals.sysproxy.fields.alwaysUseDefaultBypass':
-      'always use default bypass',
-    'settings.modals.sysproxy.fields.enableBypassCheck': 'enable bypass check',
-    'settings.modals.sysproxy.fields.proxyBypass': 'proxy bypass',
-    'settings.modals.sysproxy.fields.pacScriptContent': 'pac script content',
-    'settings.modals.sysproxy.actions.editPac': 'edit pac',
+    'settings.modals.sysproxy.fields.proxyHost': {
+      aliases: 'proxy host',
+      platforms: ['windows', 'linux'],
+    },
+    'settings.modals.sysproxy.fields.usePacMode': {
+      aliases: 'use pac mode',
+      platforms: ['windows', 'linux'],
+    },
+    'settings.modals.sysproxy.fields.proxyGuard': {
+      aliases: 'proxy guard',
+      platforms: ['windows', 'linux'],
+    },
+    'settings.modals.sysproxy.fields.guardDuration': {
+      aliases: 'guard duration',
+      platforms: ['windows', 'linux'],
+    },
+    'settings.modals.sysproxy.fields.alwaysUseDefaultBypass': {
+      aliases: 'always use default bypass',
+      platforms: ['windows', 'linux'],
+    },
+    'settings.modals.sysproxy.fields.enableBypassCheck': {
+      aliases: 'enable bypass check',
+      platforms: ['windows', 'linux'],
+    },
+    'settings.modals.sysproxy.fields.proxyBypass': {
+      aliases: 'proxy bypass',
+      platforms: ['windows', 'linux'],
+    },
+    'settings.modals.sysproxy.fields.pacScriptContent': {
+      aliases: 'pac script content',
+      platforms: ['windows', 'linux'],
+    },
+    'settings.modals.sysproxy.actions.editPac': {
+      aliases: 'edit pac',
+      platforms: ['windows', 'linux'],
+    },
   }),
   ...group(system, {
     'settings.sections.system.fields.autoLaunch': 'auto launch ',

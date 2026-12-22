@@ -432,7 +432,9 @@ impl CoreManager {
                     Config::runtime().await.apply();
                 }
                 tracing::Span::current().record("readiness_generation", self.current_core_readiness_generation());
-                self.apply_proxy_after_start().await
+                self.apply_proxy_after_start().await?;
+                crate::core::app_proxy::request_resync_if_enabled();
+                Ok(())
             }
             .await;
             if let Err(error) = result {
@@ -490,7 +492,9 @@ impl CoreManager {
                 }
                 Config::runtime().await.apply();
                 tracing::Span::current().record("readiness_generation", self.current_core_readiness_generation());
-                self.apply_proxy_after_start().await
+                self.apply_proxy_after_start().await?;
+                crate::core::app_proxy::request_resync_if_enabled();
+                Ok(())
             },
         )
         .await;

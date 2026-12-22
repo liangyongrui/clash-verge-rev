@@ -96,8 +96,14 @@ pub async fn reconcile_tun_availability() {
     };
 
     // Skip recursive reconciliation for this internal patch.
-    match super::apply_verge_patch_locked(&config_write, &patch, false).await {
-        Ok(()) => Handle::notice(NoticeStatus::TunModeAutoDisabled, ""),
+    let result = super::apply_verge_patch_locked(&config_write, &patch, false).await;
+    drop(config_write);
+    match result {
+        Ok(()) => {
+            #[cfg(target_os = "macos")]
+            super::proxy::sync_macos_mode_invariants(Some(false)).await;
+            Handle::notice(NoticeStatus::TunModeAutoDisabled, "");
+        }
         Err(error) => {
             logging!(error, Type::Core, "failed to turn TUN mode off: {error:#}");
             Handle::notice(NoticeStatus::TunModeAutoDisableFailed, "");

@@ -57,6 +57,20 @@ fn after_change_clash_mode() {
 
 /// Propagates mihomo PATCH failures so the frontend can roll back its optimistic mode.
 pub async fn change_clash_mode(mode: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let normalized = mode.as_str().to_ascii_lowercase();
+        let tun_enabled = Config::verge().await.data_arc().enable_tun_mode.unwrap_or(false);
+        if normalized != "rule" && !tun_enabled {
+            logging!(
+                info,
+                Type::ProxyMode,
+                "Blocked Clash mode switch to '{normalized}' while macOS Global TUN fallback is off"
+            );
+            return Err("Clash mode stays in rule mode unless Global TUN fallback is enabled".into());
+        }
+    }
+
     let mut mapping = Mapping::new();
     mapping.insert(Value::from("mode"), Value::from(mode.as_str()));
     let json_value = serde_json::json!({
@@ -111,7 +125,7 @@ pub async fn test_delay(url: String) -> anyhow::Result<u32> {
         .to_string();
     let port = parsed.port().unwrap_or(if is_https { 443 } else { 80 });
 
-    let verge = Config::verge().await.latest_arc();
+    let verge = Config::verge().await.data_arc();
     let proxy_enabled = verge.enable_system_proxy.unwrap_or(false)
         || verge.enable_tun_mode.unwrap_or(false)
         || crate::core::app_proxy::is_app_proxy_active(&verge);

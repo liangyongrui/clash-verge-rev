@@ -11,6 +11,11 @@ import {
   Button,
   ButtonGroup,
   Chip,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogContentText,
+  DialogTitle,
   LinearProgress,
   Menu,
   MenuItem,
@@ -18,6 +23,7 @@ import {
   Tooltip,
   Typography,
   alpha,
+  lighten,
   useTheme,
 } from '@mui/material'
 import { useLockFn } from 'ahooks'
@@ -35,7 +41,7 @@ import {
   type DomainTrafficRange,
   getRecentDailySeries,
   isDomainCoveredByBypass,
-  isValidDateKey,
+  parseDomainTrafficRange,
   selectDomainTrafficByRange,
   useDomainTraffic,
 } from '@/services/domain-traffic'
@@ -69,16 +75,6 @@ function getRouteKind(entry: DomainTrafficEntry): 'proxy' | 'direct' | 'mixed' {
   return entry.lastRoute
 }
 
-function parseInitialRange(raw: string | null): DomainTrafficRange {
-  if (raw === 'today' || raw === '7d' || raw === '30d' || raw === 'all') {
-    return raw
-  }
-  if (raw && raw.startsWith('day:') && isValidDateKey(raw.slice(4))) {
-    return raw as DomainTrafficRange
-  }
-  return 'today'
-}
-
 export const DomainTrafficPanel = ({
   searchText,
   match,
@@ -93,8 +89,9 @@ export const DomainTrafficPanel = ({
   const snapshot = useDomainTraffic()
   const { startedAt, todayKey, reset } = snapshot
 
-  const [range, setRange] = useState<DomainTrafficRange>(() =>
-    parseInitialRange(searchParams.get('range')),
+  const range = useMemo(
+    () => parseDomainTrafficRange(searchParams.get('range')),
+    [searchParams],
   )
   const [routeFilter, setRouteFilter] = useState<RouteFilter>('all')
   const [sortBy, setSortBy] = useState<SortKey>('total')
@@ -103,10 +100,10 @@ export const DomainTrafficPanel = ({
   const [resetMenuAnchor, setResetMenuAnchor] = useState<HTMLElement | null>(
     null,
   )
+  const [confirmResetAllOpen, setConfirmResetAllOpen] = useState(false)
 
   const updateRange = useCallback(
     (next: DomainTrafficRange) => {
-      setRange(next)
       setSearchParams(
         (prev) => {
           const updated = new URLSearchParams(prev)
@@ -261,6 +258,17 @@ export const DomainTrafficPanel = ({
   const totalDirect = totalDirectUpload + totalDirectDownload
   const hasAnyData =
     snapshot.entries.length > 0 || snapshot.daily.length > 0
+  const readablePrimary = isDark
+    ? lighten(theme.palette.primary.main, 0.35)
+    : theme.palette.primary.main
+  const readableInfo = isDark
+    ? lighten(theme.palette.info.main, 0.35)
+    : theme.palette.info.main
+  const emptyTextKey = !hasAnyData
+    ? 'connections.domainStats.empty'
+    : entries.length === 0
+      ? 'connections.domainStats.emptyRange'
+      : 'connections.domainStats.emptyFilter'
 
   return (
     <Box
@@ -410,7 +418,7 @@ export const DomainTrafficPanel = ({
                 if (selectedDate) {
                   setResetMenuAnchor(e.currentTarget)
                 } else {
-                  reset()
+                  setConfirmResetAllOpen(true)
                 }
               }}
               sx={{ textTransform: 'none', whiteSpace: 'nowrap' }}
@@ -438,8 +446,8 @@ export const DomainTrafficPanel = ({
             size="small"
             label={`${t('connections.domainStats.proxyTotal')}: ${formatTraffic(totalProxy)} (↑${formatTraffic(totalProxyUpload)} ↓${formatTraffic(totalProxyDownload)})`}
             sx={{
-              bgcolor: alpha(theme.palette.primary.main, 0.12),
-              color: 'primary.main',
+              bgcolor: alpha(theme.palette.primary.main, isDark ? 0.18 : 0.12),
+              color: readablePrimary,
               fontWeight: 500,
             }}
           />
@@ -447,7 +455,7 @@ export const DomainTrafficPanel = ({
             size="small"
             label={`${t('connections.domainStats.directTotal')}: ${formatTraffic(totalDirect)} (↑${formatTraffic(totalDirectUpload)} ↓${formatTraffic(totalDirectDownload)})`}
             sx={{
-              bgcolor: alpha(theme.palette.success.main, 0.12),
+              bgcolor: alpha(theme.palette.success.main, isDark ? 0.18 : 0.12),
               color: 'success.main',
               fontWeight: 500,
             }}
@@ -484,12 +492,13 @@ export const DomainTrafficPanel = ({
       {/* Virtualized Domain List */}
       {filteredEntries.length === 0 ? (
         <Box sx={{ flex: 1, display: 'flex', alignItems: 'center' }}>
-          <BaseEmpty textKey="connections.domainStats.empty" />
+          <BaseEmpty textKey={emptyTextKey} />
         </Box>
       ) : (
         <VirtualList
           count={filteredEntries.length}
-          estimateSize={66}
+          estimateSize={86}
+          getItemKey={(idx) => filteredEntries[idx]?.domain ?? idx}
           style={{
             flex: 1,
             minHeight: 0,
@@ -510,6 +519,12 @@ export const DomainTrafficPanel = ({
                 : kind === 'mixed'
                   ? theme.palette.info.main
                   : theme.palette.primary.main
+            const routeTextColor =
+              kind === 'direct'
+                ? theme.palette.success.main
+                : kind === 'mixed'
+                  ? readableInfo
+                  : readablePrimary
 
             const routeLabel =
               kind === 'direct'
@@ -534,23 +549,23 @@ export const DomainTrafficPanel = ({
                       : alpha(theme.palette.background.paper, 0.9),
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: 0.75,
+                    gap: 0.6,
                   }}
                 >
+                  {/* Row 1: Rank + Full Domain + Total Traffic + Bypass Action */}
                   <Box
                     sx={{
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
                       gap: 1.5,
-                      flexWrap: 'wrap',
                     }}
                   >
                     <Box
                       sx={{
                         display: 'flex',
                         alignItems: 'center',
-                        gap: 1,
+                        gap: 0.75,
                         minWidth: 0,
                         flex: 1,
                       }}
@@ -584,66 +599,16 @@ export const DomainTrafficPanel = ({
                           size="small"
                           label="IP"
                           variant="outlined"
-                          sx={{ height: 18, fontSize: 10 }}
+                          sx={{ height: 18, fontSize: 10, flexShrink: 0 }}
                         />
                       )}
-                      <Chip
-                        size="small"
-                        label={routeLabel}
-                        sx={{
-                          height: 20,
-                          fontSize: 11,
-                          maxWidth: 200,
-                          bgcolor: alpha(routeColor, 0.12),
-                          color: routeColor,
-                          fontWeight: 500,
-                        }}
-                      />
                     </Box>
 
                     <Stack
                       direction="row"
-                      spacing={1.5}
+                      spacing={1.25}
                       sx={{ alignItems: 'center', flexShrink: 0 }}
                     >
-                      <Tooltip title={t('shared.labels.uploaded')}>
-                        <Stack
-                          direction="row"
-                          spacing={0.25}
-                          sx={{
-                            alignItems: 'center',
-                            color: 'text.secondary',
-                          }}
-                        >
-                          <ArrowUpwardRounded sx={{ fontSize: 14 }} />
-                          <Typography
-                            variant="caption"
-                            sx={{ fontFamily: 'monospace' }}
-                          >
-                            {formatTraffic(item.upload)}
-                          </Typography>
-                        </Stack>
-                      </Tooltip>
-
-                      <Tooltip title={t('shared.labels.downloaded')}>
-                        <Stack
-                          direction="row"
-                          spacing={0.25}
-                          sx={{
-                            alignItems: 'center',
-                            color: 'text.secondary',
-                          }}
-                        >
-                          <ArrowDownwardRounded sx={{ fontSize: 14 }} />
-                          <Typography
-                            variant="caption"
-                            sx={{ fontFamily: 'monospace' }}
-                          >
-                            {formatTraffic(item.download)}
-                          </Typography>
-                        </Stack>
-                      </Tooltip>
-
                       <Typography
                         variant="body2"
                         sx={{
@@ -654,16 +619,6 @@ export const DomainTrafficPanel = ({
                         }}
                       >
                         {formatTraffic(total)}
-                      </Typography>
-
-                      <Typography
-                        variant="caption"
-                        color="text.secondary"
-                        sx={{ minWidth: 54, textAlign: 'right' }}
-                      >
-                        {t('connections.domainStats.connCount', {
-                          count: item.connections,
-                        })}
                       </Typography>
 
                       {isMacOS &&
@@ -702,6 +657,85 @@ export const DomainTrafficPanel = ({
                             {t('connections.domainStats.addBypass')}
                           </Button>
                         ) : null)}
+                    </Stack>
+                  </Box>
+
+                  {/* Row 2: Route Chip + Upload/Download + Connections */}
+                  <Box
+                    sx={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 1.5,
+                      pl: '30px',
+                    }}
+                  >
+                    <Chip
+                      size="small"
+                      label={routeLabel}
+                      title={routeLabel}
+                      sx={{
+                        height: 20,
+                        fontSize: 11,
+                        maxWidth: 260,
+                        bgcolor: alpha(routeColor, isDark ? 0.18 : 0.12),
+                        color: routeTextColor,
+                        fontWeight: 500,
+                      }}
+                    />
+
+                    <Stack
+                      direction="row"
+                      spacing={1.5}
+                      sx={{ alignItems: 'center', flexShrink: 0 }}
+                    >
+                      <Tooltip title={t('shared.labels.uploaded')}>
+                        <Stack
+                          direction="row"
+                          spacing={0.25}
+                          sx={{
+                            alignItems: 'center',
+                            color: 'text.secondary',
+                          }}
+                        >
+                          <ArrowUpwardRounded sx={{ fontSize: 13 }} />
+                          <Typography
+                            variant="caption"
+                            sx={{ fontFamily: 'monospace' }}
+                          >
+                            {formatTraffic(item.upload)}
+                          </Typography>
+                        </Stack>
+                      </Tooltip>
+
+                      <Tooltip title={t('shared.labels.downloaded')}>
+                        <Stack
+                          direction="row"
+                          spacing={0.25}
+                          sx={{
+                            alignItems: 'center',
+                            color: 'text.secondary',
+                          }}
+                        >
+                          <ArrowDownwardRounded sx={{ fontSize: 13 }} />
+                          <Typography
+                            variant="caption"
+                            sx={{ fontFamily: 'monospace' }}
+                          >
+                            {formatTraffic(item.download)}
+                          </Typography>
+                        </Stack>
+                      </Tooltip>
+
+                      <Typography
+                        variant="caption"
+                        color="text.secondary"
+                        sx={{ minWidth: 54, textAlign: 'right' }}
+                      >
+                        {t('connections.domainStats.connCount', {
+                          count: item.connections,
+                        })}
+                      </Typography>
                     </Stack>
                   </Box>
 
@@ -746,12 +780,49 @@ export const DomainTrafficPanel = ({
         <MenuItem
           onClick={() => {
             setResetMenuAnchor(null)
-            reset()
+            setConfirmResetAllOpen(true)
           }}
         >
           {t('connections.domainStats.resetAllHistory')}
         </MenuItem>
       </Menu>
+
+      <Dialog
+        open={confirmResetAllOpen}
+        onClose={() => setConfirmResetAllOpen(false)}
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle>
+          {t('connections.domainStats.resetAllConfirmTitle')}
+        </DialogTitle>
+        <DialogContent>
+          <DialogContentText>
+            {t('connections.domainStats.resetAllConfirmBody')}
+          </DialogContentText>
+        </DialogContent>
+        <DialogActions>
+          <Button
+            size="small"
+            onClick={() => setConfirmResetAllOpen(false)}
+            sx={{ textTransform: 'none' }}
+          >
+            {t('shared.actions.cancel')}
+          </Button>
+          <Button
+            size="small"
+            variant="contained"
+            color="warning"
+            onClick={() => {
+              setConfirmResetAllOpen(false)
+              reset()
+            }}
+            sx={{ textTransform: 'none' }}
+          >
+            {t('connections.domainStats.reset')}
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       <Menu
         anchorEl={bypassMenu?.anchorEl ?? null}

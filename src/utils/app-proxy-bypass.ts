@@ -1,3 +1,16 @@
+export const APP_PROXY_DNS_OUTBOUND = '__tunless_dns__'
+const APP_PROXY_OUTBOUND_ALIAS = '__tunless_outbound__'
+
+export function isInternalAppProxyGroup(name?: string | null): boolean {
+  return name === APP_PROXY_DNS_OUTBOUND || name === APP_PROXY_OUTBOUND_ALIAS
+}
+
+export function formatAppDisplayName(entry: string): string {
+  const trimmed = entry.replace(/\/+$/, '')
+  const base = trimmed.split('/').pop() || trimmed
+  return base.endsWith('.app') ? base.slice(0, -4) : base
+}
+
 const IPV4_SEGMENT = '(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)'
 const IPV4_RE = new RegExp(
   `^${IPV4_SEGMENT}\\.${IPV4_SEGMENT}\\.${IPV4_SEGMENT}\\.${IPV4_SEGMENT}$`,
@@ -14,6 +27,61 @@ function isValidIpv6(value: string): boolean {
   if (parts.length === 1 && groups.length !== 8) return false
   if (parts.length === 2 && groups.length >= 8) return false
   return groups.every((g) => /^[0-9a-f]{1,4}$/i.test(g))
+}
+
+export function parseIpv4ToInt(ip: string): number | null {
+  if (!IPV4_RE.test(ip)) return null
+  const parts = ip.split('.')
+  let result = 0
+  for (const part of parts) {
+    result = ((result << 8) | Number.parseInt(part, 10)) >>> 0
+  }
+  return result
+}
+
+export function parseIpv6ToBigInt(ip: string): bigint | null {
+  const lower = ip.toLowerCase()
+  if (!isValidIpv6(lower)) return null
+  const halves = lower.split('::')
+  const left = halves[0] ? halves[0].split(':') : []
+  const right = halves[1] ? halves[1].split(':') : []
+  const fillCount = halves.length === 2 ? 8 - (left.length + right.length) : 0
+  if (fillCount < 0) return null
+  const groups = [...left, ...Array<string>(fillCount).fill('0'), ...right]
+  if (groups.length !== 8) return null
+  let value = 0n
+  for (const group of groups) {
+    value = (value << 16n) | BigInt(Number.parseInt(group || '0', 16))
+  }
+  return value
+}
+
+export function ipMatchesCidr(ip: string, cidr: string): boolean {
+  const slashIdx = cidr.indexOf('/')
+  const net = slashIdx === -1 ? cidr : cidr.slice(0, slashIdx)
+  const prefixStr = slashIdx === -1 ? null : cidr.slice(slashIdx + 1)
+
+  const ipV4 = parseIpv4ToInt(ip)
+  const netV4 = parseIpv4ToInt(net)
+  if (ipV4 !== null && netV4 !== null) {
+    const prefix = prefixStr === null ? 32 : Number.parseInt(prefixStr, 10)
+    if (!Number.isFinite(prefix) || prefix < 0 || prefix > 32) return false
+    if (prefix === 0) return true
+    const mask = (0xffffffff << (32 - prefix)) >>> 0
+    return (ipV4 & mask) === (netV4 & mask)
+  }
+
+  const ipV6 = parseIpv6ToBigInt(ip)
+  const netV6 = parseIpv6ToBigInt(net)
+  if (ipV6 !== null && netV6 !== null) {
+    const prefix = prefixStr === null ? 128 : Number.parseInt(prefixStr, 10)
+    if (!Number.isFinite(prefix) || prefix < 0 || prefix > 128) return false
+    if (prefix === 0) return true
+    const shift = BigInt(128 - prefix)
+    return ipV6 >> shift === netV6 >> shift
+  }
+
+  return false
 }
 
 export function normalizeBypassEntry(raw: string): string | null {

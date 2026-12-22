@@ -45,7 +45,14 @@ static TOOLTIP_VERSION: LazyLock<&'static str> = LazyLock::new(|| {
     let v = env!("CARGO_PKG_VERSION");
     v.split_once('+').map_or_else(
         || v,
-        |(main, rest)| Box::leak(format!("{main}+{}", rest.split('.').next().unwrap_or("")).into_boxed_str()),
+        |(main, rest)| {
+            let suffix = if rest.starts_with("ap.") {
+                rest
+            } else {
+                rest.split('.').next().unwrap_or("")
+            };
+            Box::leak(format!("{main}+{suffix}").into_boxed_str())
+        },
     )
 });
 

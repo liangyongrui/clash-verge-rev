@@ -496,23 +496,25 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
             </Select>
           </GuardState>
         </Item>
-        <Item data-setting-target="settings.components.verge.layout.fields.showOutboundModesInline">
-          <ListItemText
-            primary={t(
-              'settings.components.verge.layout.fields.showOutboundModesInline',
-            )}
-          />
-          <GuardState
-            value={verge?.tray_inline_outbound_modes ?? false}
-            valueProps="checked"
-            onCatch={onError}
-            onFormat={switchChangeValue}
-            onChange={(e) => onChangeData({ tray_inline_outbound_modes: e })}
-            onGuard={(e) => patchVerge({ tray_inline_outbound_modes: e })}
-          >
-            <Switch edge="end" />
-          </GuardState>
-        </Item>
+        {OS !== 'macos' && (
+          <Item data-setting-target="settings.components.verge.layout.fields.showOutboundModesInline">
+            <ListItemText
+              primary={t(
+                'settings.components.verge.layout.fields.showOutboundModesInline',
+              )}
+            />
+            <GuardState
+              value={verge?.tray_inline_outbound_modes ?? false}
+              valueProps="checked"
+              onCatch={onError}
+              onFormat={switchChangeValue}
+              onChange={(e) => onChangeData({ tray_inline_outbound_modes: e })}
+              onGuard={(e) => patchVerge({ tray_inline_outbound_modes: e })}
+            >
+              <Switch edge="end" />
+            </GuardState>
+          </Item>
+        )}
 
         <Item data-setting-target="settings.components.verge.layout.fields.commonTrayIcon">
           <ListItemText
@@ -570,60 +572,62 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
           </GuardState>
         </Item>
 
-        <Item data-setting-target="settings.components.verge.layout.fields.systemProxyTrayIcon">
-          <ListItemText
-            primary={t(
-              'settings.components.verge.layout.fields.systemProxyTrayIcon',
-            )}
-          />
-          <GuardState
-            value={verge?.sysproxy_tray_icon}
-            onCatch={onError}
-            onChange={(e) => onChangeData({ sysproxy_tray_icon: e })}
-            onGuard={(e) => patchVerge({ sysproxy_tray_icon: e })}
-          >
-            <Button
-              variant="outlined"
-              size="small"
-              startIcon={
-                verge?.sysproxy_tray_icon &&
-                sysproxyIcon && (
-                  <img height="20px" src={convertFileSrc(sysproxyIcon)} />
-                )
-              }
-              onClick={async () => {
-                if (verge?.sysproxy_tray_icon) {
-                  onChangeData({ sysproxy_tray_icon: false })
-                  patchVerge({ sysproxy_tray_icon: false })
-                } else {
-                  const selected = await openDialog({
-                    directory: false,
-                    multiple: false,
-                    filters: [
-                      {
-                        name: 'Tray Icon Image',
-                        extensions: ['png', 'ico'],
-                      },
-                    ],
-                  })
-                  if (selected) {
-                    await mutate(
-                      () => copyIconFile(`${selected}`, 'sysproxy'),
-                      { id: 'copy-icon:sysproxy' },
-                    )
-                    await initIconPath()
-                    onChangeData({ sysproxy_tray_icon: true })
-                    patchVerge({ sysproxy_tray_icon: true })
-                  }
-                }
-              }}
+        {OS !== 'macos' && (
+          <Item data-setting-target="settings.components.verge.layout.fields.systemProxyTrayIcon">
+            <ListItemText
+              primary={t(
+                'settings.components.verge.layout.fields.systemProxyTrayIcon',
+              )}
+            />
+            <GuardState
+              value={verge?.sysproxy_tray_icon}
+              onCatch={onError}
+              onChange={(e) => onChangeData({ sysproxy_tray_icon: e })}
+              onGuard={(e) => patchVerge({ sysproxy_tray_icon: e })}
             >
-              {verge?.sysproxy_tray_icon
-                ? t('shared.actions.clear')
-                : t('settings.components.verge.basic.actions.browse')}
-            </Button>
-          </GuardState>
-        </Item>
+              <Button
+                variant="outlined"
+                size="small"
+                startIcon={
+                  verge?.sysproxy_tray_icon &&
+                  sysproxyIcon && (
+                    <img height="20px" src={convertFileSrc(sysproxyIcon)} />
+                  )
+                }
+                onClick={async () => {
+                  if (verge?.sysproxy_tray_icon) {
+                    onChangeData({ sysproxy_tray_icon: false })
+                    patchVerge({ sysproxy_tray_icon: false })
+                  } else {
+                    const selected = await openDialog({
+                      directory: false,
+                      multiple: false,
+                      filters: [
+                        {
+                          name: 'Tray Icon Image',
+                          extensions: ['png', 'ico'],
+                        },
+                      ],
+                    })
+                    if (selected) {
+                      await mutate(
+                        () => copyIconFile(`${selected}`, 'sysproxy'),
+                        { id: 'copy-icon:sysproxy' },
+                      )
+                      await initIconPath()
+                      onChangeData({ sysproxy_tray_icon: true })
+                      patchVerge({ sysproxy_tray_icon: true })
+                    }
+                  }
+                }}
+              >
+                {verge?.sysproxy_tray_icon
+                  ? t('shared.actions.clear')
+                  : t('settings.components.verge.basic.actions.browse')}
+              </Button>
+            </GuardState>
+          </Item>
+        )}
 
         <Item data-setting-target="settings.components.verge.layout.fields.tunTrayIcon">
           <ListItemText

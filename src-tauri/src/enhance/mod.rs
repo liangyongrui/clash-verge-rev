@@ -283,12 +283,26 @@ fn take_mapping(config: &mut Mapping, key: &str) -> Mapping {
         .map_or_default(std::mem::take)
 }
 
-const APP_PROXY_DNS_OUTBOUND: &str = "__tunless_dns__";
-const APP_PROXY_OUTBOUND_ALIAS: &str = "__tunless_outbound__";
+use crate::core::app_proxy::{APP_PROXY_DNS_OUTBOUND, APP_PROXY_OUTBOUND_ALIAS};
+
 const LOCAL_INTRANET_SUFFIXES: &[&str] = &["local", "lan", "internal", "home.arpa"];
+const PRIVATE_IP_CIDRS: &[&str] = &[
+    "127.0.0.0/8",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "100.64.0.0/10",
+    "::1/128",
+    "fc00::/7",
+    "fe80::/10",
+];
 
 fn needs_outbound_alias(target: &str) -> bool {
-    target != "DIRECT" && target.contains([',', '&', '=', '#', '?'])
+    target != "DIRECT"
+        && (target.is_empty()
+            || !target
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')))
 }
 
 fn ensure_outbound_alias(config: &mut Mapping, target: &str) -> std::string::String {
@@ -411,6 +425,20 @@ fn default_direct_nameservers() -> Vec<Value> {
     vec![Value::from("223.5.5.5"), Value::from("119.29.29.29")]
 }
 
+fn has_non_empty_dns_servers(value: Option<&Value>) -> bool {
+    match value {
+        Some(Value::Sequence(seq)) => seq
+            .iter()
+            .any(|item| item.as_str().is_some_and(|s| !s.trim().is_empty())),
+        Some(Value::String(s)) => !s.trim().is_empty(),
+        _ => false,
+    }
+}
+
+fn has_non_empty_mapping(value: Option<&Value>) -> bool {
+    matches!(value, Some(Value::Mapping(map)) if !map.is_empty())
+}
+
 /// Configure Mihomo for TUN-less per-app proxy mode (backed by Tunless):
 /// - Disable TUN and switch DNS to `redir-host` so no fake-IPs are ever minted.
 /// - Preserve the profile's direct DNS servers and `nameserver-policy` into `proxy-server-nameserver`
@@ -469,15 +497,15 @@ fn apply_app_proxy_config(
 
     dns.insert(Value::from("enable"), Value::from(true));
     dns.insert(Value::from("enhanced-mode"), Value::from("redir-host"));
+    dns.insert(Value::from("respect-rules"), Value::from(false));
     dns.remove("fake-ip-range");
     dns.remove("fake-ip-range6");
     dns.remove("fallback");
     dns.remove("fallback-filter");
+    dns.remove("direct-nameserver");
+    dns.remove("direct-nameserver-follow-policy");
 
-    let has_default_nameserver = dns
-        .get("default-nameserver")
-        .and_then(Value::as_sequence)
-        .is_some_and(|seq| !seq.is_empty());
+    let has_default_nameserver = has_non_empty_dns_servers(dns.get("default-nameserver"));
     if !has_default_nameserver {
         dns.insert(
             Value::from("default-nameserver"),
@@ -485,27 +513,28 @@ fn apply_app_proxy_config(
         );
     }
 
-    if !dns.contains_key(Value::from("proxy-server-nameserver")) {
+    if !has_non_empty_dns_servers(dns.get("proxy-server-nameserver")) {
         dns.insert(
             Value::from("proxy-server-nameserver"),
             Value::Sequence(direct_ns.clone()),
         );
     }
 
-    if !dns.contains_key(Value::from("proxy-server-nameserver-policy"))
-        && let Some(Value::Mapping(policy)) = existing_nameserver_policy
-    {
-        let mut proxy_policy = Mapping::new();
-        for (domain, upstream) in policy {
-            if let Some(direct_upstream) = filter_direct_policy_value(&upstream) {
-                proxy_policy.insert(domain, direct_upstream);
+    if !has_non_empty_mapping(dns.get("proxy-server-nameserver-policy")) {
+        dns.remove("proxy-server-nameserver-policy");
+        if let Some(Value::Mapping(policy)) = existing_nameserver_policy {
+            let mut proxy_policy = Mapping::new();
+            for (domain, upstream) in policy {
+                if let Some(direct_upstream) = filter_direct_policy_value(&upstream) {
+                    proxy_policy.insert(domain, direct_upstream);
+                }
             }
-        }
-        if !proxy_policy.is_empty() {
-            dns.insert(
-                Value::from("proxy-server-nameserver-policy"),
-                Value::Mapping(proxy_policy),
-            );
+            if !proxy_policy.is_empty() {
+                dns.insert(
+                    Value::from("proxy-server-nameserver-policy"),
+                    Value::Mapping(proxy_policy),
+                );
+            }
         }
     }
 
@@ -548,18 +577,12 @@ fn apply_app_proxy_config(
     dns.insert(Value::from("nameserver"), Value::Sequence(doh_servers));
     config.insert(Value::from("dns"), Value::Mapping(dns));
 
-    let mut rules = vec![
-        Value::from(format!("DST-PORT,53,{APP_PROXY_DNS_OUTBOUND}")),
-        Value::from("IP-CIDR,127.0.0.0/8,DIRECT,no-resolve"),
-        Value::from("IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"),
-        Value::from("IP-CIDR,172.16.0.0/12,DIRECT,no-resolve"),
-        Value::from("IP-CIDR,192.168.0.0/16,DIRECT,no-resolve"),
-        Value::from("IP-CIDR,100.64.0.0/10,DIRECT,no-resolve"),
-        Value::from("IP-CIDR6,::1/128,DIRECT,no-resolve"),
-        Value::from("IP-CIDR6,fc00::/7,DIRECT,no-resolve"),
-        Value::from("IP-CIDR6,fe80::/10,DIRECT,no-resolve"),
-        Value::from("DOMAIN,localhost,DIRECT"),
-    ];
+    let mut rules = vec![Value::from(format!("DST-PORT,53,{APP_PROXY_DNS_OUTBOUND}"))];
+    for cidr in PRIVATE_IP_CIDRS {
+        let rule_type = if cidr.contains(':') { "IP-CIDR6" } else { "IP-CIDR" };
+        rules.push(Value::from(format!("{rule_type},{cidr},DIRECT,no-resolve")));
+    }
+    rules.push(Value::from("DOMAIN,localhost,DIRECT"));
     for suffix in LOCAL_INTRANET_SUFFIXES {
         rules.push(Value::from(format!("DOMAIN-SUFFIX,{suffix},DIRECT")));
     }
@@ -632,18 +655,17 @@ fn apply_app_proxy_config(
         Value::from("skip-domain"),
         Value::Sequence(vec![Value::from("Mijia Cloud"), Value::from("+.push.apple.com")]),
     );
+    let mut skip_dst_addresses: Vec<Value> = PRIVATE_IP_CIDRS.iter().map(|c| Value::from(*c)).collect();
+    for entry in &classified_bypass {
+        if let BypassEntry::Ipv4Cidr(cidr) | BypassEntry::Ipv6Cidr(cidr) = entry
+            && !PRIVATE_IP_CIDRS.contains(&cidr.as_str())
+        {
+            skip_dst_addresses.push(Value::from(cidr.as_str()));
+        }
+    }
     sniffer.insert(
         Value::from("skip-dst-address"),
-        Value::Sequence(vec![
-            Value::from("127.0.0.0/8"),
-            Value::from("10.0.0.0/8"),
-            Value::from("172.16.0.0/12"),
-            Value::from("192.168.0.0/16"),
-            Value::from("100.64.0.0/10"),
-            Value::from("::1/128"),
-            Value::from("fc00::/7"),
-            Value::from("fe80::/10"),
-        ]),
+        Value::Sequence(skip_dst_addresses),
     );
     config.insert(Value::from("sniffer"), Value::Mapping(sniffer));
 
@@ -1072,5 +1094,82 @@ rules:
         assert!(bypass_idx < reject_idx);
         assert!(reject_idx < openai_idx);
         assert_eq!(rules.iter().filter(|r| r.starts_with("MATCH,")).count(), 1);
+    }
+
+    #[test]
+    fn app_proxy_repairs_empty_proxy_server_nameserver_and_strips_direct_nameserver() {
+        let config_str = r#"
+dns:
+  enable: true
+  respect-rules: true
+  direct-nameserver:
+    - 114.114.114.114
+  direct-nameserver-follow-policy: false
+  proxy-server-nameserver: []
+  proxy-server-nameserver-policy: null
+  nameserver:
+    - 223.5.5.5
+  nameserver-policy:
+    "+.node-entry.example": "119.29.29.29"
+proxy-groups:
+  - name: "50%倍率"
+    type: select
+    proxies:
+      - "DIRECT"
+"#;
+
+        let config: serde_yaml_ng::Mapping =
+            serde_yaml_ng::from_str(config_str).expect("Failed to parse test yaml");
+        let bypass = vec!["corp.example.com".to_owned(), "10.99.0.0/16".to_owned()];
+        let out = apply_app_proxy_config(config, Some("50%倍率"), false, &bypass, false);
+
+        let dns = out.get("dns").and_then(Value::as_mapping).expect("dns mapping");
+        assert_eq!(dns.get("respect-rules").and_then(Value::as_bool), Some(false));
+        assert!(!dns.contains_key("direct-nameserver"));
+        assert!(!dns.contains_key("direct-nameserver-follow-policy"));
+
+        let proxy_ns: Vec<&str> = dns
+            .get("proxy-server-nameserver")
+            .and_then(Value::as_sequence)
+            .expect("proxy-server-nameserver fallback")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(proxy_ns, vec!["223.5.5.5"]);
+
+        let proxy_policy = dns
+            .get("proxy-server-nameserver-policy")
+            .and_then(Value::as_mapping)
+            .expect("proxy-server-nameserver-policy fallback");
+        assert_eq!(
+            proxy_policy.get("+.node-entry.example").and_then(Value::as_str),
+            Some("119.29.29.29")
+        );
+
+        let app_ns: Vec<&str> = dns
+            .get("nameserver")
+            .and_then(Value::as_sequence)
+            .expect("nameserver sequence")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(
+            app_ns,
+            vec![
+                "https://1.1.1.1/dns-query#__tunless_outbound__",
+                "https://8.8.8.8/dns-query#__tunless_outbound__",
+            ]
+        );
+
+        let skip_dst: Vec<&str> = out
+            .get("sniffer")
+            .and_then(Value::as_mapping)
+            .and_then(|s| s.get("skip-dst-address"))
+            .and_then(Value::as_sequence)
+            .expect("sniffer skip-dst-address")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(skip_dst.contains(&"10.99.0.0/16"));
     }
 }

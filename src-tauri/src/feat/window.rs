@@ -150,13 +150,21 @@ pub(crate) async fn run_exit_cleanup_flow(stop_failed_notice: NoticeStatus) -> C
         // A core that kept running keeps its DNS, whatever an unapplied config draft says.
         #[cfg(target_os = "macos")]
         {
-            let manager = CoreManager::global();
-            let _lifecycle = manager.lifecycle_lock.lock().await;
-            if matches!(
-                *manager.get_running_mode(),
-                crate::core::manager::RunningMode::NotRunning
-            ) {
-                crate::utils::resolve::dns::sync_public_dns().await;
+            let core_stopped = {
+                let manager = CoreManager::global();
+                let _lifecycle = manager.lifecycle_lock.lock().await;
+                let stopped = matches!(
+                    *manager.get_running_mode(),
+                    crate::core::manager::RunningMode::NotRunning
+                );
+                if stopped {
+                    crate::utils::resolve::dns::sync_public_dns().await;
+                }
+                stopped
+            };
+            if !core_stopped {
+                // Interactive quit/restart was aborted while the core stayed up; restore Tunless if active.
+                crate::core::app_proxy::resync_if_enabled().await;
             }
         }
         handle::Handle::notice(
@@ -256,7 +264,7 @@ where
 }
 
 async fn clean_session_ending_best_effort() -> CleanupResult {
-    crate::core::app_proxy::stop_best_effort().await;
+    crate::core::app_proxy::stop_best_effort_bounded(Duration::from_secs(2), Duration::from_secs(2)).await;
     logging!(
         info,
         Type::System,

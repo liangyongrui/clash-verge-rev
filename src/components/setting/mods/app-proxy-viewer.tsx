@@ -30,29 +30,28 @@ import {
 import { open as openFileDialog } from '@tauri-apps/plugin-dialog'
 import { useLockFn } from 'ahooks'
 import type { Ref } from 'react'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { BaseDialog, type DialogRef, Switch } from '@/components/base'
 import { useVerge } from '@/hooks/use-verge'
 import {
   type AppProxyStatus,
-  type InstalledAppInfo,
   getAppProxyStatus,
   getRuntimeConfig,
   listInstalledApps,
   syncAppProxy,
 } from '@/services/cmds'
+import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
-import { parseBypassEntries } from '@/utils/app-proxy-bypass'
+import { useQuery } from '@/services/query-client'
+import {
+  formatAppDisplayName,
+  isInternalAppProxyGroup,
+  parseBypassEntries,
+} from '@/utils/app-proxy-bypass'
 
 import { useSettingDialog } from '../settings-search-context'
-
-function formatAppDisplayName(entry: string): string {
-  const trimmed = entry.replace(/\/+$/, '')
-  const base = trimmed.split('/').pop() || trimmed
-  return base.endsWith('.app') ? base.slice(0, -4) : base
-}
 
 export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
   const { t } = useTranslation()
@@ -62,7 +61,6 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
   const [saving, setSaving] = useState(false)
   const [loadingStatus, setLoadingStatus] = useState(false)
   const [status, setStatus] = useState<AppProxyStatus | null>(null)
-  const [installedApps, setInstalledApps] = useState<InstalledAppInfo[]>([])
   const [proxyGroups, setProxyGroups] = useState<string[]>([])
   const [selectedApps, setSelectedApps] = useState<string[]>([])
   const [selectedGroup, setSelectedGroup] = useState<string>('')
@@ -72,20 +70,38 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
   const [bypassDomains, setBypassDomains] = useState<string[]>([])
   const [inputValue, setInputValue] = useState<string>('')
   const [bypassInput, setBypassInput] = useState<string>('')
+  const openRef = useRef(false)
+  const statusReqIdRef = useRef(0)
+  const dialogLoadIdRef = useRef(0)
+
+  const { data: installedApps = [] } = useQuery({
+    queryKey: ['app-proxy-installed-apps'],
+    queryFn: listInstalledApps,
+    staleTime: 5 * 60_000,
+    enabled: open,
+  })
 
   const refreshStatus = useCallback(async () => {
+    const reqId = ++statusReqIdRef.current
     setLoadingStatus(true)
     try {
       const next = await getAppProxyStatus()
-      setStatus(next)
+      if (openRef.current && reqId === statusReqIdRef.current) {
+        setStatus(next)
+      }
     } catch (err) {
-      showNotice.error(err)
+      if (openRef.current && reqId === statusReqIdRef.current) {
+        showNotice.error(err)
+      }
     } finally {
-      setLoadingStatus(false)
+      if (reqId === statusReqIdRef.current) {
+        setLoadingStatus(false)
+      }
     }
   }, [])
 
   const loadDialogData = useCallback(async () => {
+    const loadId = ++dialogLoadIdRef.current
     const savedGroup = verge?.app_proxy_group ?? ''
     setSelectedApps([...(verge?.app_proxy_apps ?? [])])
     setSelectedGroup(savedGroup)
@@ -95,24 +111,19 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
     setInputValue('')
     setBypassInput('')
 
-    const [statusRes, appsRes, runtimeRes] = await Promise.allSettled([
+    const [statusRes, runtimeRes] = await Promise.allSettled([
       getAppProxyStatus(),
-      listInstalledApps(),
       getRuntimeConfig(),
     ])
+
+    if (!openRef.current || loadId !== dialogLoadIdRef.current) return
 
     if (statusRes.status === 'fulfilled') {
       setStatus(statusRes.value)
     }
-    if (appsRes.status === 'fulfilled') {
-      setInstalledApps(appsRes.value)
-    }
     if (runtimeRes.status === 'fulfilled') {
       const allGroups = (runtimeRes.value?.['proxy-groups'] ?? []).filter(
-        (g) =>
-          Boolean(g.name) &&
-          g.name !== '__tunless_outbound__' &&
-          g.name !== '__tunless_dns__',
+        (g) => Boolean(g.name) && !isInternalAppProxyGroup(g.name),
       )
       const selectorGroups = allGroups
         .filter((g) => g.type?.toLowerCase() === 'select')
@@ -141,10 +152,14 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
 
   useSettingDialog(ref, 'app-proxy-viewer', open, () => ({
     open: () => {
+      openRef.current = true
       setOpen(true)
       void loadDialogData()
     },
-    close: () => setOpen(false),
+    close: () => {
+      openRef.current = false
+      setOpen(false)
+    },
   }))
 
   const availableOptions = useMemo(() => {
@@ -228,7 +243,43 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
   const saveConfig = useLockFn(async (enableAfterSave: boolean) => {
     setSaving(true)
     try {
-      const normalizedApps = selectedApps
+      // Fold any pending typed inputs so users do not lose text if they click Save before clicking "+".
+      const pendingApp = inputValue.trim()
+      const mergedApps = [...selectedApps]
+      if (pendingApp) {
+        const matched = installedApps.find(
+          (app) =>
+            app.path === pendingApp ||
+            app.name.toLowerCase() === pendingApp.toLowerCase(),
+        )
+        const resolved = (matched ? matched.path : pendingApp).replace(
+          /\/+$/,
+          '',
+        )
+        if (resolved && !mergedApps.includes(resolved)) {
+          mergedApps.push(resolved)
+        }
+      }
+
+      const pendingBypass = bypassInput.trim()
+      const mergedBypass = [...bypassDomains]
+      if (pendingBypass) {
+        const { valid, invalid } = parseBypassEntries(pendingBypass)
+        if (valid.length === 0 && invalid.length > 0) {
+          showNotice.error('home.components.appProxyHome.bypassInvalidNotice')
+          return
+        }
+        for (const item of valid) {
+          if (!mergedBypass.includes(item)) {
+            mergedBypass.push(item)
+          }
+        }
+        if (invalid.length > 0) {
+          showNotice.info('home.components.appProxyHome.bypassInvalidNotice')
+        }
+      }
+
+      const normalizedApps = mergedApps
         .map((item) => item.trim().replace(/\/+$/, ''))
         .filter(Boolean)
       const shouldEnable =
@@ -245,7 +296,7 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
         app_proxy_group: selectedGroup,
         app_proxy_direct_cn: directCn,
         app_proxy_preserve_profile_rules: preserveProfileRules,
-        app_proxy_bypass_domains: bypassDomains,
+        app_proxy_bypass_domains: mergedBypass,
         ...(shouldEnable
           ? {
               enable_app_proxy_mode: true,
@@ -259,7 +310,12 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
 
       mutateVerge((prev) => ({ ...prev, ...patch }))
       await patchVerge(patch)
+      setSelectedApps(normalizedApps)
+      setBypassDomains(mergedBypass)
+      setInputValue('')
+      setBypassInput('')
       showNotice.success('settings.modals.appProxy.messages.applied')
+      openRef.current = false
       setOpen(false)
     } catch (err) {
       mutateVerge()
@@ -272,8 +328,13 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
   const handleResync = useLockFn(async () => {
     setLoadingStatus(true)
     try {
-      const next = await syncAppProxy()
-      setStatus(next)
+      const res = await mutate(() => syncAppProxy(), {
+        id: 'patch-verge-config',
+        errorNotice: false,
+      })
+      if (res.ok && openRef.current) {
+        setStatus(res.value)
+      }
       showNotice.success('home.components.appProxyHome.resyncSuccess')
     } catch (err) {
       showNotice.error(err)
@@ -281,6 +342,13 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
       setLoadingStatus(false)
     }
   })
+
+  const selectGroupOptions = useMemo(() => {
+    if (selectedGroup && !proxyGroups.includes(selectedGroup)) {
+      return [selectedGroup, ...proxyGroups]
+    }
+    return proxyGroups
+  }, [proxyGroups, selectedGroup])
 
   const statusColor = status?.running
     ? 'success'
@@ -353,8 +421,14 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
       }
       cancelBtn={t('shared.actions.cancel')}
       loading={saving}
-      onClose={() => setOpen(false)}
-      onCancel={() => setOpen(false)}
+      onClose={() => {
+        openRef.current = false
+        setOpen(false)
+      }}
+      onCancel={() => {
+        openRef.current = false
+        setOpen(false)
+      }}
       onOk={() => void saveConfig(!verge?.enable_app_proxy_mode)}
     >
       <span data-settings-dialog="app-proxy-viewer" />
@@ -397,7 +471,7 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
             <MenuItem value="">
               {t('settings.modals.appProxy.fields.autoProxyGroup')}
             </MenuItem>
-            {proxyGroups.map((group) => (
+            {selectGroupOptions.map((group) => (
               <MenuItem key={group} value={group}>
                 {group}
               </MenuItem>
@@ -587,9 +661,11 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
               mb: 1,
             }}
           >
-            <Typography variant="subtitle2">
-              {t('settings.modals.appProxy.fields.directCn')}
-            </Typography>
+            <Tooltip title={t('home.components.appProxyHome.directCnTooltip')}>
+              <Typography variant="subtitle2">
+                {t('settings.modals.appProxy.fields.directCn')}
+              </Typography>
+            </Tooltip>
             <Switch
               edge="end"
               checked={directCn}
@@ -605,9 +681,15 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
               mb: 1,
             }}
           >
-            <Typography variant="subtitle2">
-              {t('settings.modals.appProxy.fields.preserveProfileRules')}
-            </Typography>
+            <Tooltip
+              title={t(
+                'home.components.appProxyHome.preserveProfileRulesTooltip',
+              )}
+            >
+              <Typography variant="subtitle2">
+                {t('settings.modals.appProxy.fields.preserveProfileRules')}
+              </Typography>
+            </Tooltip>
             <Switch
               edge="end"
               checked={preserveProfileRules}
@@ -636,7 +718,11 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
               value={bypassInput}
               onChange={(e) => setBypassInput(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && bypassInput.trim()) {
+                if (
+                  e.key === 'Enter' &&
+                  !e.nativeEvent.isComposing &&
+                  bypassInput.trim()
+                ) {
                   e.preventDefault()
                   handleAddBypassFromInput()
                 }

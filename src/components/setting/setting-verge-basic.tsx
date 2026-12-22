@@ -157,9 +157,11 @@ const SettingVergeBasic = ({ onError }: Props) => {
               <MenuItem value="tray_menu">
                 {t('settings.components.verge.basic.trayOptions.showTrayMenu')}
               </MenuItem>
-              <MenuItem value="system_proxy">
-                {t('settings.sections.system.toggles.systemProxy')}
-              </MenuItem>
+              {OS !== 'macos' && (
+                <MenuItem value="system_proxy">
+                  {t('settings.sections.system.toggles.systemProxy')}
+                </MenuItem>
+              )}
               <MenuItem value="tun_mode">
                 {t('settings.sections.system.toggles.tunMode')}
               </MenuItem>
@@ -200,20 +202,26 @@ const SettingVergeBasic = ({ onError }: Props) => {
         label={t('settings.components.verge.basic.fields.startPage')}
       >
         <GuardState
-          value={start_page ?? '/'}
+          value={
+            OS === 'macos' && start_page === '/unlock'
+              ? '/'
+              : (start_page ?? '/')
+          }
           onCatch={onError}
           onFormat={(e: any) => e.target.value}
           onChange={(e) => onChangeData({ start_page: e })}
           onGuard={(e) => patchVerge({ start_page: e })}
         >
           <Select size="small" sx={{ width: 140, '> div': { py: '7.5px' } }}>
-            {Object.values(navigationItems).map((page) => {
-              return (
-                <MenuItem key={page.path} value={page.path}>
-                  {t(page.label)}
-                </MenuItem>
-              )
-            })}
+            {Object.values(navigationItems)
+              .filter((page) => !(OS === 'macos' && page.path === '/unlock'))
+              .map((page) => {
+                return (
+                  <MenuItem key={page.path} value={page.path}>
+                    {t(page.label)}
+                  </MenuItem>
+                )
+              })}
           </Select>
         </GuardState>
       </SettingItem>

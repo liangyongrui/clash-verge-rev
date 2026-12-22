@@ -11,13 +11,13 @@ interface Props {
   className?: string
 }
 
-export const UpdateButton = (props: Props) => {
+const UpdateButtonInner = (props: Props) => {
   const { className } = props
   const viewerRef = useRef<DialogRef>(null)
 
-  const { updateInfo } = useUpdate(!AUTO_UPDATE_DISABLED)
+  const { updateInfo } = useUpdate(true)
 
-  if (AUTO_UPDATE_DISABLED || !updateInfo?.available) return null
+  if (!updateInfo?.available) return null
 
   return (
     <>
@@ -35,3 +35,6 @@ export const UpdateButton = (props: Props) => {
     </>
   )
 }
+
+export const UpdateButton = (props: Props) =>
+  AUTO_UPDATE_DISABLED ? null : <UpdateButtonInner {...props} />

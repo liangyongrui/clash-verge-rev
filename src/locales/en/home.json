@@ -33,10 +33,12 @@
       "statusRunning": "Running · {{count}} active · Others direct",
       "statusRunningSimple": "Running · TUN-less · Others direct",
       "statusDegraded": "Proxy degraded, retrying...",
+      "statusChecking": "Checking status...",
       "statusStopped": "Disabled · Toggle switch to enable",
       "statusSyncing": "Syncing with Tunless...",
       "outboundNode": "Outbound Node",
-      "outboundGroup": "Group",
+      "outboundAutoGroupHint": "Auto-select group (manual switch disabled)",
+      "outboundGlobalLabel": "Global Exit (GLOBAL)",
       "noNodes": "No available nodes",
       "searchPlaceholder": "Search installed apps (e.g. Antigravity, Gemini) or type a path and press Enter",
       "browseApps": "Browse Apps",
@@ -95,14 +97,11 @@
         "systemProxyDisabled": "System Proxy Disabled",
         "tunModeServiceRequired": "TUN Mode Service Required",
         "tunModeEnabled": "TUN Mode Enabled",
-        "tunModeDisabled": "TUN Mode Disabled",
-        "appProxyEnabled": "App Proxy Enabled (TUN-less): proxying {{count}} app(s), all others direct",
-        "appProxyDisabled": "App Proxy Disabled: proxy only selected apps without TUN"
+        "tunModeDisabled": "TUN Mode Disabled"
       },
       "tooltips": {
         "systemProxy": "System Proxy Info",
-        "tunMode": "TUN Mode Intercept Info",
-        "appProxy": "TUN-less per-app proxy powered by Tunless. Only added apps go through Clash; everything else stays direct."
+        "tunMode": "TUN Mode Intercept Info"
       }
     },
     "clashInfo": {

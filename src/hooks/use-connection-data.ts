@@ -5,6 +5,7 @@ import { ingestConnectionsSnapshot } from '@/services/domain-traffic'
 
 const MAX_CLOSED_CONNS_NUM = 500
 const CONNECTION_UPDATE_THROTTLE_MS = 500
+const HIDDEN_CONNECTION_UPDATE_THROTTLE_MS = 2_000
 const CONNECTION_RECONNECT_DELAY_MS = 1_000
 
 type ConnectionMetadata = IConnectionsItem['metadata']
@@ -265,16 +266,17 @@ const enqueueConnectionMessage = (messageData: ConnectionFrame) => {
   pendingMessageData = messageData
   if (flushTimer) return
 
+  const throttleMs =
+    typeof document !== 'undefined' && document.visibilityState === 'hidden'
+      ? HIDDEN_CONNECTION_UPDATE_THROTTLE_MS
+      : CONNECTION_UPDATE_THROTTLE_MS
   const elapsed = Date.now() - lastFlushAt
-  if (elapsed >= CONNECTION_UPDATE_THROTTLE_MS) {
+  if (elapsed >= throttleMs) {
     flushPendingMessage()
     return
   }
 
-  flushTimer = window.setTimeout(
-    flushPendingMessage,
-    CONNECTION_UPDATE_THROTTLE_MS - elapsed,
-  )
+  flushTimer = window.setTimeout(flushPendingMessage, throttleMs - elapsed)
 }
 
 const clearPendingMessage = () => {
@@ -454,11 +456,12 @@ export const useConnectionData = (options?: { enabled?: boolean }) => {
   }
 }
 
-export const useBackgroundConnectionTracker = () => {
+export const useBackgroundConnectionTracker = (enabled = true) => {
   useEffect(() => {
+    if (!enabled) return
     const noop = () => {}
     return subscribeConnectionData(noop)
-  }, [])
+  }, [enabled])
 }
 
 export const useConnectionSummaryData = (options?: { enabled?: boolean }) => {

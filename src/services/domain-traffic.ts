@@ -1,6 +1,15 @@
 import { useCallback, useSyncExternalStore } from 'react'
 
-import type { BackgroundDomainTrafficDelta } from '@/services/cmds'
+import type {
+  BackgroundDomainTrafficDelta,
+  BackgroundDomainTrafficDrain,
+} from '@/services/cmds'
+import {
+  APP_PROXY_DNS_OUTBOUND,
+  ipMatchesCidr,
+  parseIpv4ToInt,
+  parseIpv6ToBigInt,
+} from '@/utils/app-proxy-bypass'
 
 const STORAGE_KEY = 'clash-verge-domain-traffic-v1'
 const MAX_STORED_DOMAINS = 500
@@ -104,12 +113,11 @@ interface TrackedActiveConn {
   dayKey: string
   dayUpload: number
   dayDownload: number
+  countedInStats: boolean
 }
 
 type Listener = () => void
 
-const IPV4_RE =
-  /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/
 const IPV4_OR_V6_RE = /^(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f:]+:[0-9a-f:]+)$/i
 
 const domainMap = new Map<string, DomainTrafficEntry>()
@@ -133,8 +141,20 @@ export function formatLocalDateKey(timestampMs: number): string {
   return `${y}-${m}-${d}`
 }
 
-export function isValidDateKey(value: string | undefined | null): value is string {
+function isValidDateKey(value: string | undefined | null): value is string {
   return typeof value === 'string' && DATE_KEY_RE.test(value)
+}
+
+export function parseDomainTrafficRange(
+  raw: string | null,
+): DomainTrafficRange {
+  if (raw === 'today' || raw === '7d' || raw === '30d' || raw === 'all') {
+    return raw
+  }
+  if (raw && raw.startsWith('day:') && isValidDateKey(raw.slice(4))) {
+    return raw as DomainTrafficRange
+  }
+  return 'today'
 }
 
 function parseDateKeyToLocalMidday(dayKey: string): Date {
@@ -146,65 +166,6 @@ function shiftDateKey(dayKey: string, offsetDays: number): string {
   const dt = parseDateKeyToLocalMidday(dayKey)
   dt.setDate(dt.getDate() + offsetDays)
   return formatLocalDateKey(dt.getTime())
-}
-
-function parseIpv4(ip: string): number | null {
-  if (!IPV4_RE.test(ip)) return null
-  const parts = ip.split('.').map((part) => Number.parseInt(part, 10))
-  return (
-    ((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0
-  )
-}
-
-function parseIpv6(ip: string): bigint | null {
-  if (!ip.includes(':') || /[^0-9a-f:]/i.test(ip)) return null
-  const halves = ip.split('::')
-  if (halves.length > 2) return null
-  const left = halves[0] ? halves[0].split(':') : []
-  const right = halves[1] ? halves[1].split(':') : []
-  const groups =
-    halves.length === 1
-      ? left
-      : [
-          ...left,
-          ...Array<string>(8 - left.length - right.length).fill('0'),
-          ...right,
-        ]
-  if (groups.length !== 8) return null
-  let value = 0n
-  for (const group of groups) {
-    if (!/^[0-9a-f]{1,4}$/i.test(group)) return null
-    value = (value << 16n) | BigInt(Number.parseInt(group, 16))
-  }
-  return value
-}
-
-function ipMatchesCidr(ip: string, cidr: string): boolean {
-  const [netStr, prefixStr, extra] = cidr.split('/')
-  if (extra !== undefined || !netStr || !prefixStr || !/^\d+$/.test(prefixStr)) {
-    return false
-  }
-  const prefix = Number.parseInt(prefixStr, 10)
-
-  const ipV4 = parseIpv4(ip)
-  if (ipV4 !== null) {
-    const netV4 = parseIpv4(netStr)
-    if (netV4 === null || prefix < 0 || prefix > 32) return false
-    const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0
-    return ((ipV4 & mask) >>> 0) === ((netV4 & mask) >>> 0)
-  }
-
-  const ipV6 = parseIpv6(ip)
-  if (ipV6 !== null) {
-    const netV6 = parseIpv6(netStr)
-    if (netV6 === null || prefix < 0 || prefix > 128) return false
-    const allOnes = (1n << 128n) - 1n
-    const mask =
-      prefix === 0 ? 0n : (allOnes << BigInt(128 - prefix)) & allOnes
-    return (ipV6 & mask) === (netV6 & mask)
-  }
-
-  return false
 }
 
 function pruneMapEntries(
@@ -633,7 +594,7 @@ function ensureMidnightWatcher() {
 
 function shouldSkipConnection(conn: IConnectionsItem): boolean {
   const chains = conn.chains || []
-  if (chains.includes('__tunless_dns__')) return true
+  if (chains.includes(APP_PROXY_DNS_OUTBOUND)) return true
 
   const outbound = (chains[0] || '').toUpperCase()
   if (outbound === 'REJECT' || outbound === 'REJECT-DROP') return true
@@ -677,6 +638,7 @@ export function ingestConnectionsSnapshot(
         dayKey,
         dayUpload: 0,
         dayDownload: 0,
+        countedInStats: false,
       })
       continue
     }
@@ -696,6 +658,7 @@ export function ingestConnectionsSnapshot(
         dayKey,
         dayUpload: 0,
         dayDownload: 0,
+        countedInStats: false,
       })
       continue
     }
@@ -713,13 +676,15 @@ export function ingestConnectionsSnapshot(
     // When TLS/HTTP SNI resolves after an initial IP-only frame, migrate prior bytes
     // and connection count from the IP bucket into the resolved domain bucket.
     if (prev && prev.domain && prev.domain !== domain) {
-      subtractFromDomainMap(
-        domainMap,
-        prev.domain,
-        prev.isDirect,
-        prev.upload,
-        prev.download,
-      )
+      if (prev.countedInStats) {
+        subtractFromDomainMap(
+          domainMap,
+          prev.domain,
+          prev.isDirect,
+          prev.upload,
+          prev.download,
+        )
+      }
       applyEntryDelta(domainMap, {
         domain,
         isIp,
@@ -727,14 +692,14 @@ export function ingestConnectionsSnapshot(
         route,
         outbound,
         now,
-        deltaUp: upload,
-        deltaDown: download,
-        countNewConn: true,
+        deltaUp: prev.countedInStats ? upload : newDeltaUp,
+        deltaDown: prev.countedInStats ? download : newDeltaDown,
+        countNewConn: prev.countedInStats,
       })
 
       const migratedDayUp = prev.dayUpload
       const migratedDayDown = prev.dayDownload
-      if (migratedDayUp > 0 || migratedDayDown > 0) {
+      if (prev.countedInStats) {
         subtractDailyDelta(
           prev.dayKey,
           prev.domain,
@@ -756,7 +721,7 @@ export function ingestConnectionsSnapshot(
           now,
           deltaUp: totalDayUp,
           deltaDown: totalDayDown,
-          countNewConn: true,
+          countNewConn: prev.countedInStats,
         })
         seenActive.set(conn.id, {
           domain,
@@ -766,9 +731,11 @@ export function ingestConnectionsSnapshot(
           dayKey,
           dayUpload: totalDayUp,
           dayDownload: totalDayDown,
+          countedInStats:
+            prev.countedInStats || totalDayUp > 0 || totalDayDown > 0,
         })
       } else {
-        if (migratedDayUp > 0 || migratedDayDown > 0) {
+        if (prev.countedInStats) {
           addDailyDelta(prev.dayKey, {
             domain,
             isIp,
@@ -801,6 +768,7 @@ export function ingestConnectionsSnapshot(
             dayKey,
             dayUpload: newDeltaUp,
             dayDownload: newDeltaDown,
+            countedInStats: true,
           })
         } else {
           seenActive.set(conn.id, {
@@ -811,6 +779,7 @@ export function ingestConnectionsSnapshot(
             dayKey: prev.dayKey,
             dayUpload: migratedDayUp,
             dayDownload: migratedDayDown,
+            countedInStats: prev.countedInStats,
           })
         }
       }
@@ -865,6 +834,7 @@ export function ingestConnectionsSnapshot(
       dayKey,
       dayUpload: nextDayUp,
       dayDownload: nextDayDown,
+      countedInStats: true,
     })
     changed = true
   }
@@ -885,8 +855,38 @@ export function ingestConnectionsSnapshot(
 }
 
 export function mergeBackgroundDomainTraffic(
-  deltas: BackgroundDomainTrafficDelta[],
+  payload: BackgroundDomainTrafficDrain | BackgroundDomainTrafficDelta[],
 ) {
+  const deltas = Array.isArray(payload) ? payload : payload.deltas
+  const activeBaselines = Array.isArray(payload)
+    ? []
+    : (payload.activeBaselines ?? [])
+
+  // Seed active connection baselines from the Rust lightweight collector so surviving
+  // connections only accrue new bytes once the WebView WebSocket takes over.
+  for (const baseline of activeBaselines) {
+    if (!baseline.id) continue
+    const existing = seenActive.get(baseline.id)
+    if (
+      !existing ||
+      baseline.upload >= existing.upload ||
+      baseline.download >= existing.download
+    ) {
+      seenActive.set(baseline.id, {
+        domain: baseline.domain.trim().toLowerCase().replace(/\.+$/, ''),
+        isDirect: Boolean(baseline.isDirect),
+        upload: Math.max(0, baseline.upload || 0),
+        download: Math.max(0, baseline.download || 0),
+        dayKey: isValidDateKey(baseline.dayKey)
+          ? baseline.dayKey
+          : formatLocalDateKey(Date.now()),
+        dayUpload: Math.max(0, baseline.dayUpload || 0),
+        dayDownload: Math.max(0, baseline.dayDownload || 0),
+        countedInStats: false,
+      })
+    }
+  }
+
   if (deltas.length === 0) return
 
   let latestDayKey = formatLocalDateKey(Date.now())
@@ -973,7 +973,47 @@ export function mergeBackgroundDomainTraffic(
 
 export function resetDomainTraffic(dayKey?: string) {
   if (dayKey && isValidDateKey(dayKey)) {
-    dailyMap.delete(dayKey)
+    const bucket = dailyMap.get(dayKey)
+    if (bucket) {
+      // Deduct the cleared day's traffic from cumulative totals so "All" remains consistent.
+      for (const dayEntry of bucket.domains.values()) {
+        const totalEntry = domainMap.get(dayEntry.domain)
+        if (!totalEntry) continue
+        totalEntry.upload = Math.max(0, totalEntry.upload - dayEntry.upload)
+        totalEntry.download = Math.max(
+          0,
+          totalEntry.download - dayEntry.download,
+        )
+        totalEntry.proxyUpload = Math.max(
+          0,
+          totalEntry.proxyUpload - dayEntry.proxyUpload,
+        )
+        totalEntry.proxyDownload = Math.max(
+          0,
+          totalEntry.proxyDownload - dayEntry.proxyDownload,
+        )
+        totalEntry.directUpload = Math.max(
+          0,
+          totalEntry.directUpload - dayEntry.directUpload,
+        )
+        totalEntry.directDownload = Math.max(
+          0,
+          totalEntry.directDownload - dayEntry.directDownload,
+        )
+        totalEntry.connections = Math.max(
+          0,
+          totalEntry.connections - dayEntry.connections,
+        )
+        if (
+          totalEntry.upload === 0 &&
+          totalEntry.download === 0 &&
+          totalEntry.connections === 0
+        ) {
+          domainMap.delete(dayEntry.domain)
+        }
+      }
+      dailyMap.delete(dayKey)
+    }
     for (const active of seenActive.values()) {
       if (active.dayKey === dayKey) {
         active.dayUpload = 0
@@ -1151,7 +1191,8 @@ export function isDomainCoveredByBypass(
   const normalized = domain.trim().toLowerCase().replace(/\.+$/, '')
   if (!normalized) return false
   const isIpTarget =
-    parseIpv4(normalized) !== null || parseIpv6(normalized) !== null
+    parseIpv4ToInt(normalized) !== null ||
+    parseIpv6ToBigInt(normalized) !== null
 
   for (const raw of bypassDomains) {
     const rule = raw
@@ -1183,6 +1224,16 @@ const subscribe = (listener: Listener) => {
   ensureMidnightWatcher()
   return () => {
     listeners.delete(listener)
+    if (listeners.size === 0 && typeof window !== 'undefined') {
+      if (midnightTimer) {
+        window.clearInterval(midnightTimer)
+        midnightTimer = null
+      }
+      if (notifyTimer) {
+        window.clearTimeout(notifyTimer)
+        notifyTimer = null
+      }
+    }
   }
 }
 
