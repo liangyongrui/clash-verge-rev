@@ -71,6 +71,7 @@ export const HotkeyViewer = forwardRef<DialogRef>((props, ref) => {
   useSettingDialog(ref, 'hotkey-viewer', open, () => ({
     open: () => {
       setOpen(true)
+      setEnableGlobalHotkey(verge?.enable_global_hotkey ?? true)
 
       const map = {} as typeof hotkeyMap
 

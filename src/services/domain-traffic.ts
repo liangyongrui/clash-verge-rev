@@ -240,6 +240,9 @@ function applyEntryDelta(
     countNewConn: boolean
   },
 ) {
+  if (!params.countNewConn && params.deltaUp === 0 && params.deltaDown === 0) {
+    return
+  }
   let entry = target.get(params.domain)
   if (!entry) {
     entry = {

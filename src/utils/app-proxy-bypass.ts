@@ -60,6 +60,7 @@ export function ipMatchesCidr(ip: string, cidr: string): boolean {
   const slashIdx = cidr.indexOf('/')
   const net = slashIdx === -1 ? cidr : cidr.slice(0, slashIdx)
   const prefixStr = slashIdx === -1 ? null : cidr.slice(slashIdx + 1)
+  if (prefixStr !== null && !/^\d+$/.test(prefixStr)) return false
 
   const ipV4 = parseIpv4ToInt(ip)
   const netV4 = parseIpv4ToInt(net)

@@ -174,8 +174,10 @@ pub(crate) async fn run_exit_cleanup_flow(stop_failed_notice: NoticeStatus) -> C
                 stopped
             };
             if !core_stopped {
-                // Interactive quit/restart was aborted while the core stayed up; restore Tunless if active.
-                crate::core::app_proxy::resync_if_enabled().await;
+                // Interactive quit/restart was aborted while the core stayed up; restore Tunless
+                // via the background coalesced job so we never block the AppKit main thread or
+                // deadlock against a CONFIG_WRITE_LOCK holder awaiting `Tray::update_menu()`.
+                crate::core::app_proxy::request_resync_if_enabled();
             }
         }
         handle::Handle::notice(

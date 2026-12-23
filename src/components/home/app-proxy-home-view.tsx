@@ -122,7 +122,7 @@ export const AppProxyHomeView = ({
   const [inputValue, setInputValue] = useState('')
   const [bypassInput, setBypassInput] = useState('')
   const mountedRef = useRef(true)
-  const syncingRef = useRef(false)
+  const skipEnabledRefreshRef = useRef(false)
   const prevEnabledRef = useRef<boolean | null>(null)
   const statusReqIdRef = useRef(0)
 
@@ -170,11 +170,11 @@ export const AppProxyHomeView = ({
   }, [])
 
   // Fetch once on mount, and only re-fetch on external `enabled` changes (e.g. Tray/Settings),
-  // avoiding duplicate status IPCs while `applyVergePatch` owns optimistic toggles.
+  // avoiding duplicate status IPCs while `applyVergePatch` owns optimistic enable/disable toggles.
   useEffect(() => {
     const prev = prevEnabledRef.current
     prevEnabledRef.current = enabled
-    if (prev === null || (prev !== enabled && !syncingRef.current)) {
+    if (prev === null || (prev !== enabled && !skipEnabledRefreshRef.current)) {
       void refreshStatus()
     }
   }, [enabled, refreshStatus])
@@ -228,9 +228,16 @@ export const AppProxyHomeView = ({
       options?: { refreshTunlessStatus?: boolean },
     ) => {
       const shouldRefreshStatus = options?.refreshTunlessStatus ?? true
-      syncingRef.current = true
+      const ownsEnabledToggle =
+        shouldRefreshStatus && patch.enable_app_proxy_mode !== undefined
+      const clearedStatus = Boolean(
+        patch.enable_app_proxy_mode === true && !enabled,
+      )
+      if (ownsEnabledToggle) {
+        skipEnabledRefreshRef.current = true
+      }
       setSyncing(true)
-      if (patch.enable_app_proxy_mode === true && !enabled) {
+      if (clearedStatus) {
         setStatus(null)
       }
       mutateVerge((prev) => ({ ...prev, ...patch }))
@@ -241,10 +248,15 @@ export const AppProxyHomeView = ({
         }
       } catch (err) {
         mutateVerge()
+        if (clearedStatus) {
+          void refreshStatus()
+        }
         showNotice.error(err)
         throw err
       } finally {
-        syncingRef.current = false
+        if (ownsEnabledToggle) {
+          skipEnabledRefreshRef.current = false
+        }
         if (mountedRef.current) {
           setSyncing(false)
         }
@@ -311,6 +323,7 @@ export const AppProxyHomeView = ({
 
   const handleResyncEngine = useLockFn(async () => {
     const reqId = ++statusReqIdRef.current
+    setLoadingStatus(false)
     setSyncing(true)
     try {
       const res = await mutate(() => syncAppProxy(), {

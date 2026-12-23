@@ -327,21 +327,23 @@ fn ingest_snapshot(
                 let total_day_up = migrated_up.saturating_add(new_delta_up);
                 let total_day_down = migrated_down.saturating_add(new_delta_down);
                 let should_count_conn = prev_conn.counted_connection;
-                add_delta(
-                    &mut state.deltas,
-                    DeltaInput {
-                        day_key,
-                        domain: &domain,
-                        is_ip,
-                        is_direct,
-                        route,
-                        outbound: &outbound,
-                        now,
-                        delta_up: total_day_up,
-                        delta_down: total_day_down,
-                        count_new_conn: should_count_conn,
-                    },
-                );
+                if total_day_up > 0 || total_day_down > 0 || should_count_conn {
+                    add_delta(
+                        &mut state.deltas,
+                        DeltaInput {
+                            day_key,
+                            domain: &domain,
+                            is_ip,
+                            is_direct,
+                            route,
+                            outbound: &outbound,
+                            now,
+                            delta_up: total_day_up,
+                            delta_down: total_day_down,
+                            count_new_conn: should_count_conn,
+                        },
+                    );
+                }
                 state.seen_active.insert(
                     conn.id.clone(),
                     TrackedConn {
@@ -780,5 +782,27 @@ mod tests {
         assert_eq!(cdn_bucket.connections, 0);
         assert_eq!(cdn_bucket.upload, 150);
         assert_eq!(cdn_bucket.download, 300);
+
+        // Case 4: Seeded IP connection resolves SNI with 0 new bytes -> must not create a 0-byte ghost entry.
+        let mut state4 = CollectorState::default();
+        ingest_snapshot(
+            &mut state4,
+            &[make_conn("c_zero", "", 500, 1000, "US-01")],
+            1000,
+            "2026-12-20",
+            false,
+        );
+        ingest_snapshot(
+            &mut state4,
+            &[make_conn("c_zero", "zero-sni.example.com", 500, 1000, "US-01")],
+            2000,
+            "2026-12-20",
+            true,
+        );
+        assert!(
+            !state4
+                .deltas
+                .contains_key(&("2026-12-20".to_owned(), "zero-sni.example.com".to_owned()))
+        );
     }
 }

@@ -110,6 +110,7 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
   const loadDialogData = useCallback(async () => {
     const loadId = ++dialogLoadIdRef.current
     const statusReqId = ++statusReqIdRef.current
+    setLoadingStatus(true)
     const savedGroup = verge?.app_proxy_group ?? ''
     setSelectedApps([...(verge?.app_proxy_apps ?? [])])
     setSelectedGroup(savedGroup)
@@ -119,39 +120,45 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
     setInputValue('')
     setBypassInput('')
 
-    const [statusRes, runtimeRes] = await Promise.allSettled([
-      getAppProxyStatus(),
-      getRuntimeConfig(),
-    ])
+    try {
+      const [statusRes, runtimeRes] = await Promise.allSettled([
+        getAppProxyStatus(),
+        getRuntimeConfig(),
+      ])
 
-    if (!openRef.current) return
+      if (!openRef.current) return
 
-    if (
-      statusRes.status === 'fulfilled' &&
-      statusReqId === statusReqIdRef.current
-    ) {
-      setStatus(statusRes.value)
-    }
-    if (loadId !== dialogLoadIdRef.current) return
-    if (runtimeRes.status === 'fulfilled') {
-      const allGroups = (runtimeRes.value?.['proxy-groups'] ?? []).filter(
-        (g) => Boolean(g.name) && !isInternalAppProxyGroup(g.name),
-      )
-      const selectorGroups = allGroups
-        .filter((g) => g.type?.toLowerCase() === 'select')
-        .map((g) => g.name)
-      const fallbackGroups =
-        selectorGroups.length > 0
-          ? selectorGroups
-          : allGroups.map((g) => g.name)
       if (
-        savedGroup &&
-        allGroups.some((g) => g.name === savedGroup) &&
-        !fallbackGroups.includes(savedGroup)
+        statusRes.status === 'fulfilled' &&
+        statusReqId === statusReqIdRef.current
       ) {
-        setProxyGroups([savedGroup, ...fallbackGroups])
-      } else {
-        setProxyGroups(fallbackGroups)
+        setStatus(statusRes.value)
+      }
+      if (loadId !== dialogLoadIdRef.current) return
+      if (runtimeRes.status === 'fulfilled') {
+        const allGroups = (runtimeRes.value?.['proxy-groups'] ?? []).filter(
+          (g) => Boolean(g.name) && !isInternalAppProxyGroup(g.name),
+        )
+        const selectorGroups = allGroups
+          .filter((g) => g.type?.toLowerCase() === 'select')
+          .map((g) => g.name)
+        const fallbackGroups =
+          selectorGroups.length > 0
+            ? selectorGroups
+            : allGroups.map((g) => g.name)
+        if (
+          savedGroup &&
+          allGroups.some((g) => g.name === savedGroup) &&
+          !fallbackGroups.includes(savedGroup)
+        ) {
+          setProxyGroups([savedGroup, ...fallbackGroups])
+        } else {
+          setProxyGroups(fallbackGroups)
+        }
+      }
+    } finally {
+      if (statusReqId === statusReqIdRef.current) {
+        setLoadingStatus(false)
       }
     }
   }, [
@@ -170,6 +177,8 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
     },
     close: () => {
       if (savingRef.current) return
+      statusReqIdRef.current += 1
+      setLoadingStatus(false)
       openRef.current = false
       setOpen(false)
     },
@@ -443,11 +452,15 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
       loading={saving}
       onClose={() => {
         if (savingRef.current) return
+        statusReqIdRef.current += 1
+        setLoadingStatus(false)
         openRef.current = false
         setOpen(false)
       }}
       onCancel={() => {
         if (savingRef.current) return
+        statusReqIdRef.current += 1
+        setLoadingStatus(false)
         openRef.current = false
         setOpen(false)
       }}

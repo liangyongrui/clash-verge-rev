@@ -979,7 +979,16 @@ fn on_tray_icon_event(_tray_icon: &TrayIcon, tray_event: TrayIconEvent) {
             logging!(debug, Type::Tray, "tray event: {verge_tray_action:?}");
             match verge_tray_action {
                 TrayAction::SystemProxy => {
-                    let _ = feat::toggle_system_proxy().await;
+                    #[cfg(target_os = "macos")]
+                    {
+                        if !lightweight::exit_lightweight_mode().await {
+                            WindowManager::show_main_window().await;
+                        }
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        let _ = feat::toggle_system_proxy().await;
+                    }
                 }
                 TrayAction::TunMode => {
                     let _ = feat::toggle_tun_mode(None).await;

@@ -654,4 +654,50 @@ describe('domain-traffic', () => {
     expect(todayView.totalProxyUpload).toBe(200)
     expect(todayView.totalProxyDownload).toBe(500)
   })
+
+  test('does not create a 0-byte ghost entry when SNI resolves with zero new bytes after handoff or reset', () => {
+    const ts1 = new Date(2026, 11, 20, 16, 0, 0).getTime()
+    const ts2 = ts1 + 1000
+    const dayKey = formatLocalDateKey(ts1)
+
+    ingestConnectionsSnapshot(
+      [
+        makeConn('zero-sni-1', {
+          upload: 1000,
+          download: 4000,
+          metadata: { host: '', sniffHost: '', destinationIP: '142.251.156.9' },
+        }),
+      ],
+      ts1,
+    )
+    resetDomainTraffic()
+
+    // Zero new bytes while SNI arrives should not manufacture an empty 0 B / 0 conn row.
+    ingestConnectionsSnapshot(
+      [
+        makeConn('zero-sni-1', {
+          upload: 1000,
+          download: 4000,
+          metadata: {
+            host: '',
+            sniffHost: 'ghost.example.org',
+            destinationIP: '142.251.156.9',
+          },
+        }),
+      ],
+      ts2,
+    )
+
+    const snap = getDomainTrafficSnapshot()
+    expect(snap.entries).toHaveLength(0)
+    expect(selectDomainTrafficByRange(snap, 'today', dayKey).entries).toHaveLength(0)
+  })
+
+  test('rejects malformed CIDR prefix strings when matching bypass entries', () => {
+    expect(isDomainCoveredByBypass('10.1.2.3', ['10.0.0.0/8'])).toBe(true)
+    expect(isDomainCoveredByBypass('10.1.2.3', ['10.0.0.0/8abc'])).toBe(false)
+    expect(isDomainCoveredByBypass('10.1.2.3', ['10.0.0.0/8/16'])).toBe(false)
+    expect(isDomainCoveredByBypass('fd00::1', ['fd00::/8'])).toBe(true)
+    expect(isDomainCoveredByBypass('fd00::1', ['fd00::/8xyz'])).toBe(false)
+  })
 })

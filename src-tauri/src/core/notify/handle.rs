@@ -4,6 +4,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use tokio::sync::Notify;
 use tauri::AppHandle;
 use tauri_plugin_mihomo::{Mihomo, MihomoExt as _};
 #[cfg(target_os = "macos")]
@@ -14,12 +15,14 @@ use super::notification::{FrontendEvent, NotificationSystem};
 #[derive(Debug)]
 pub struct Handle {
     is_exiting: AtomicBool,
+    exit_notify: Notify,
 }
 
 impl Default for Handle {
     fn default() -> Self {
         Self {
             is_exiting: AtomicBool::new(false),
+            exit_notify: Notify::new(),
         }
     }
 }
@@ -83,6 +86,7 @@ impl Handle {
 
     pub fn set_is_exiting(&self) {
         self.is_exiting.store(true, Ordering::Release);
+        self.exit_notify.notify_waiters();
     }
 
     pub fn clear_is_exiting(&self) {
@@ -91,6 +95,17 @@ impl Handle {
 
     pub fn is_exiting(&self) -> bool {
         self.is_exiting.load(Ordering::Acquire)
+    }
+
+    /// Resolves immediately if exiting is already set, or as soon as `set_is_exiting()` is called.
+    pub async fn wait_for_exit(&self) {
+        let notified = self.exit_notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if self.is_exiting() {
+            return;
+        }
+        notified.await;
     }
 
     pub(super) fn send_event(event: FrontendEvent) {
@@ -117,5 +132,34 @@ impl Handle {
 
     pub fn set_activation_policy_accessory(&self) {
         let _ = self.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Handle;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn wait_for_exit_resolves_when_exiting_before_or_during_wait() {
+        let handle = Arc::new(Handle::new());
+
+        // Case 1: wakes up a concurrent waiter when set_is_exiting() is called.
+        let waiter_handle = Arc::clone(&handle);
+        let waiter = tokio::spawn(async move {
+            waiter_handle.wait_for_exit().await;
+        });
+        tokio::task::yield_now().await;
+        handle.set_is_exiting();
+        tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("wait_for_exit should wake up on set_is_exiting")
+            .expect("waiter task panicked");
+
+        // Case 2: resolves immediately when already exiting.
+        tokio::time::timeout(Duration::from_secs(1), handle.wait_for_exit())
+            .await
+            .expect("wait_for_exit should resolve immediately when already exiting");
     }
 }

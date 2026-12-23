@@ -572,10 +572,32 @@ async fn sync_from_verge_locked(verge: &IVerge) -> Result<()> {
         upstream
     );
 
-    let output = timeout(START_TIMEOUT, cmd.output())
-        .await
-        .context("Timed out waiting for Tunless start (if macOS prompted for Network Extension approval, approve Tunless in System Settings and retry)")?
-        .context("Failed to spawn Tunless binary")?;
+    let output = tokio::select! {
+        biased;
+        () = handle::Handle::global().wait_for_exit() => {
+            // Dropping `cmd.output()` triggers `kill_on_drop(true)` on the in-flight `Tunless start` child.
+            logging!(
+                info,
+                Type::Core,
+                "Cancelled in-flight Tunless start because the app is exiting"
+            );
+            stop_best_effort_locked(Duration::from_secs(2)).await;
+            return Ok(());
+        }
+        res = timeout(START_TIMEOUT, cmd.output()) => res
+            .context("Timed out waiting for Tunless start (if macOS prompted for Network Extension approval, approve Tunless in System Settings and retry)")?
+            .context("Failed to spawn Tunless binary")?,
+    };
+
+    if handle::Handle::global().is_exiting() {
+        logging!(
+            info,
+            Type::Core,
+            "App entered exit while Tunless start finished; stopping Tunless immediately"
+        );
+        stop_best_effort_locked(Duration::from_secs(2)).await;
+        return Ok(());
+    }
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();

@@ -169,6 +169,7 @@ export const AppProxyOutboundPicker = ({
         effectiveGroup.name,
         latencyTimeout,
       )
+      setSortNodesByDelay(true)
     } catch (err) {
       showNotice.error(err)
     } finally {
