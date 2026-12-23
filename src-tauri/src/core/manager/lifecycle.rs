@@ -789,7 +789,10 @@ impl CoreManager {
         let _config_update = DropGuard::new((), |()| {
             self.finish_config_update();
         });
-        self.restart_core_during_config_update().await
+        self.restart_core_during_config_update().await?;
+        drop(_config_update);
+        crate::core::app_proxy::resync_if_enabled().await;
+        Ok(())
     }
 
     pub(crate) async fn restart_core_during_config_update(&self) -> Result<()> {

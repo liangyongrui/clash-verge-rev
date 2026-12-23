@@ -129,6 +129,7 @@ pub async fn save_proxy_ports(settings: ProxyPortSettings) -> Result<SaveProxyPo
     let _ = DropGuard::dismiss(borrowed_port);
     announce(Refresh::Clash);
     announce(Refresh::Verge);
+    drop(_core_start);
     drop(_config_update);
     drop(_config_write);
     crate::core::app_proxy::resync_if_enabled().await;
@@ -244,11 +245,15 @@ async fn rollback_proxy_ports(snapshots: &[FileSnapshot], was_running: bool) -> 
 
     let lifecycle_result = if was_running {
         let manager = CoreManager::global();
-        if matches!(*manager.get_running_mode(), RunningMode::NotRunning) {
+        let res = if matches!(*manager.get_running_mode(), RunningMode::NotRunning) {
             manager.start_core_during_config_update().await
         } else {
             manager.restart_core_during_config_update().await
+        };
+        if res.is_ok() {
+            crate::core::app_proxy::request_resync_if_enabled();
         }
+        res
     } else {
         Ok(())
     };

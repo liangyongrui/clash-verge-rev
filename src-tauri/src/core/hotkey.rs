@@ -393,6 +393,23 @@ impl Hotkey {
     /// Register a hotkey with string-based function (backward compatibility)
     pub async fn register(&self, hotkey: &str, func: &str) -> Result<()> {
         let function = HotkeyFunction::from_str(func)?;
+        #[cfg(target_os = "macos")]
+        if matches!(
+            function,
+            HotkeyFunction::ClashModeRule
+                | HotkeyFunction::ClashModeGlobal
+                | HotkeyFunction::ClashModeDirect
+                | HotkeyFunction::ToggleSystemProxy
+        ) {
+            logging!(
+                debug,
+                Type::Hotkey,
+                "Skipping disabled macOS App Proxy hotkey: {} -> {}",
+                hotkey,
+                func
+            );
+            return Ok(());
+        }
         self.register_hotkey_with_function(hotkey, function).await
     }
 

@@ -126,8 +126,8 @@ pub async fn upgrade_core(force: bool) -> Result<CoreUpgradeReport> {
                     "core upgrade: could not restore the service copy: {stage_error:#}"
                 );
             }
-            if core_is_down && CoreManager::global().restart_core().await.is_ok() {
-                crate::core::app_proxy::request_resync_if_enabled();
+            if core_is_down {
+                let _ = CoreManager::global().restart_core().await;
             }
         }
         // Renaming one hard link over the other succeeds without consuming the name.

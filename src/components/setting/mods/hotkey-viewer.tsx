@@ -94,6 +94,7 @@ export const HotkeyViewer = forwardRef<DialogRef>((props, ref) => {
     const hotkeys = Object.entries(hotkeyMap)
       .map(([func, keys]) => {
         if (!func || !keys?.length) return ''
+        if (OS === 'macos' && MACOS_HIDDEN_HOTKEYS.has(func)) return ''
 
         const key = keys
           .map((k) => k.trim())

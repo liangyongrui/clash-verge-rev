@@ -1,3 +1,5 @@
+import { isInternalAppProxyGroup } from '@/utils/app-proxy-bypass'
+
 const TRAFFIC_UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB', 'ZB', 'YB']
 
 export interface ConnectionRowView {
@@ -40,6 +42,7 @@ export const formatConnectionTraffic = (value?: number) => {
 export const formatConnectionChains = (chains: string[]) => {
   let value = ''
   for (let i = chains.length - 1; i >= 0; i -= 1) {
+    if (isInternalAppProxyGroup(chains[i])) continue
     if (value) value += ' / '
     value += chains[i]
   }

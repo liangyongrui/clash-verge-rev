@@ -526,11 +526,15 @@ const settingsCatalog: readonly SettingEntry[] = [
     },
     'settings.components.verge.layout.fields.proxyGroupsDisplayMode':
       'proxyGroupsDisplayMode',
-    'settings.components.verge.layout.fields.showOutboundModesInline':
-      'showOutboundModesInline',
+    'settings.components.verge.layout.fields.showOutboundModesInline': {
+      aliases: 'showOutboundModesInline',
+      platforms: ['windows', 'linux'],
+    },
     'settings.components.verge.layout.fields.commonTrayIcon': 'commonTrayIcon',
-    'settings.components.verge.layout.fields.systemProxyTrayIcon':
-      'systemProxyTrayIcon',
+    'settings.components.verge.layout.fields.systemProxyTrayIcon': {
+      aliases: 'systemProxyTrayIcon',
+      platforms: ['windows', 'linux'],
+    },
     'settings.components.verge.layout.fields.tunTrayIcon': 'tunTrayIcon',
   }),
   ...group(basic, {
@@ -563,10 +567,22 @@ const settingsCatalog: readonly SettingEntry[] = [
   }),
   ...group(hotkey, {
     'settings.modals.hotkey.functions.openOrCloseDashboard': 'hotkey viewer',
-    'settings.modals.hotkey.functions.rule': 'hotkey viewer',
-    'settings.modals.hotkey.functions.global': 'hotkey viewer',
-    'settings.modals.hotkey.functions.direct': 'hotkey viewer',
-    'settings.modals.hotkey.functions.toggleSystemProxy': 'hotkey viewer',
+    'settings.modals.hotkey.functions.rule': {
+      aliases: 'hotkey viewer',
+      platforms: ['windows', 'linux'],
+    },
+    'settings.modals.hotkey.functions.global': {
+      aliases: 'hotkey viewer',
+      platforms: ['windows', 'linux'],
+    },
+    'settings.modals.hotkey.functions.direct': {
+      aliases: 'hotkey viewer',
+      platforms: ['windows', 'linux'],
+    },
+    'settings.modals.hotkey.functions.toggleSystemProxy': {
+      aliases: 'hotkey viewer',
+      platforms: ['windows', 'linux'],
+    },
     'settings.modals.hotkey.functions.toggleTunMode': 'hotkey viewer',
     'settings.modals.hotkey.functions.entryLightweightMode': 'hotkey viewer',
     'settings.modals.hotkey.functions.reactivateProfiles': 'hotkey viewer',

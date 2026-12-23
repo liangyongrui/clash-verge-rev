@@ -20,7 +20,6 @@ static TLS_CONFIG: LazyLock<Arc<rustls::ClientConfig>> =
 pub async fn restart_clash_core() {
     match CoreManager::global().restart_core().await {
         Ok(_) => {
-            crate::core::app_proxy::resync_if_enabled().await;
             announce(Refresh::Clash);
         }
         Err(err) => {

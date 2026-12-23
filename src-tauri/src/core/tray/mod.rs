@@ -553,7 +553,8 @@ fn create_subcreate_proxy_menu_item(
                 let group_items: Vec<CheckMenuItem<Wry>> = all_proxies
                     .iter()
                     .filter(|proxy_str| {
-                        proxy_str.as_str() != "__tunless_dns__" && proxy_str.as_str() != "__tunless_outbound__"
+                        proxy_str.as_str() != crate::core::app_proxy::APP_PROXY_DNS_OUTBOUND
+                            && proxy_str.as_str() != crate::core::app_proxy::APP_PROXY_OUTBOUND_ALIAS
                     })
                     .filter_map(|proxy_str| {
                         let is_selected = *proxy_str == now_proxy;

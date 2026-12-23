@@ -65,7 +65,8 @@ struct TrackedConn {
     day_key: String,
     day_upload: u64,
     day_download: u64,
-    counted_in_deltas: bool,
+    /// Whether this connection incremented `connections` on `day_key` in `deltas`.
+    counted_connection: bool,
 }
 
 #[derive(Default)]
@@ -233,7 +234,7 @@ fn ingest_snapshot(
                     day_key: day_key.to_owned(),
                     day_upload: 0,
                     day_download: 0,
-                    counted_in_deltas: false,
+                    counted_connection: false,
                 },
             );
             continue;
@@ -259,7 +260,7 @@ fn ingest_snapshot(
                     day_key: day_key.to_owned(),
                     day_upload: 0,
                     day_download: 0,
-                    counted_in_deltas: false,
+                    counted_connection: false,
                 },
             );
             continue;
@@ -283,7 +284,7 @@ fn ingest_snapshot(
                     day_key: day_key.to_owned(),
                     day_upload: 0,
                     day_download: 0,
-                    counted_in_deltas: false,
+                    counted_connection: false,
                 },
             );
             continue;
@@ -294,14 +295,14 @@ fn ingest_snapshot(
             .as_ref()
             .map_or(download, |p| download.saturating_sub(p.download));
 
-        // If SNI arrived after an initial IP-only snapshot, migrate prior bytes and connection count.
+        // If SNI arrived after an initial IP-only snapshot, migrate prior bytes (and connection count only if counted).
         if let Some(prev_conn) = prev.as_ref()
             && !prev_conn.domain.is_empty()
             && prev_conn.domain != domain
         {
             let migrated_up = prev_conn.day_upload;
             let migrated_down = prev_conn.day_download;
-            if prev_conn.counted_in_deltas {
+            if migrated_up > 0 || migrated_down > 0 || prev_conn.counted_connection {
                 let old_key = (prev_conn.day_key.clone(), prev_conn.domain.clone());
                 if let Some(old_entry) = state.deltas.get_mut(&old_key) {
                     old_entry.upload = old_entry.upload.saturating_sub(migrated_up);
@@ -313,7 +314,9 @@ fn ingest_snapshot(
                         old_entry.proxy_upload = old_entry.proxy_upload.saturating_sub(migrated_up);
                         old_entry.proxy_download = old_entry.proxy_download.saturating_sub(migrated_down);
                     }
-                    old_entry.connections = old_entry.connections.saturating_sub(1);
+                    if prev_conn.counted_connection {
+                        old_entry.connections = old_entry.connections.saturating_sub(1);
+                    }
                     if old_entry.connections == 0 && old_entry.upload == 0 && old_entry.download == 0 {
                         state.deltas.remove(&old_key);
                     }
@@ -323,7 +326,7 @@ fn ingest_snapshot(
             if prev_conn.day_key == day_key {
                 let total_day_up = migrated_up.saturating_add(new_delta_up);
                 let total_day_down = migrated_down.saturating_add(new_delta_down);
-                let should_count_conn = prev_conn.counted_in_deltas;
+                let should_count_conn = prev_conn.counted_connection;
                 add_delta(
                     &mut state.deltas,
                     DeltaInput {
@@ -349,11 +352,11 @@ fn ingest_snapshot(
                         day_key: day_key.to_owned(),
                         day_upload: total_day_up,
                         day_download: total_day_down,
-                        counted_in_deltas: should_count_conn || total_day_up > 0 || total_day_down > 0,
+                        counted_connection: should_count_conn,
                     },
                 );
             } else {
-                if prev_conn.counted_in_deltas {
+                if migrated_up > 0 || migrated_down > 0 || prev_conn.counted_connection {
                     add_delta(
                         &mut state.deltas,
                         DeltaInput {
@@ -366,7 +369,7 @@ fn ingest_snapshot(
                             now,
                             delta_up: migrated_up,
                             delta_down: migrated_down,
-                            count_new_conn: true,
+                            count_new_conn: prev_conn.counted_connection,
                         },
                     );
                 }
@@ -396,7 +399,7 @@ fn ingest_snapshot(
                             day_key: day_key.to_owned(),
                             day_upload: new_delta_up,
                             day_download: new_delta_down,
-                            counted_in_deltas: true,
+                            counted_connection: true,
                         },
                     );
                 } else {
@@ -410,7 +413,7 @@ fn ingest_snapshot(
                             day_key: prev_conn.day_key.clone(),
                             day_upload: migrated_up,
                             day_download: migrated_down,
-                            counted_in_deltas: prev_conn.counted_in_deltas,
+                            counted_connection: prev_conn.counted_connection,
                         },
                     );
                 }
@@ -438,6 +441,7 @@ fn ingest_snapshot(
                 .map_or(0, |p| p.day_download)
                 .saturating_add(new_delta_down)
         };
+        let next_counted_connection = prev.as_ref().is_some_and(|p| p.counted_connection && !rolled_day) || count_new_conn;
 
         add_delta(
             &mut state.deltas,
@@ -465,7 +469,7 @@ fn ingest_snapshot(
                 day_key: day_key.to_owned(),
                 day_upload: next_day_up,
                 day_download: next_day_down,
-                counted_in_deltas: true,
+                counted_connection: next_counted_connection,
             },
         );
     }
@@ -731,5 +735,50 @@ mod tests {
         assert_eq!(seeded.connections, 0);
         assert_eq!(seeded.upload, 150);
         assert_eq!(seeded.download, 400);
+
+        // Case 3: Seeded IP connection accrues bytes while IP-only alongside another new IP connection,
+        // then resolves SNI -> must not subtract the other connection's count or add a phantom +1.
+        let mut state3 = CollectorState::default();
+        ingest_snapshot(
+            &mut state3,
+            &[make_conn("c_seed", "", 500, 1000, "US-01")],
+            1000,
+            "2026-12-20",
+            false,
+        );
+        ingest_snapshot(
+            &mut state3,
+            &[
+                make_conn("c_seed", "", 600, 1200, "US-01"),
+                make_conn("c_other", "", 10, 20, "US-01"),
+            ],
+            2000,
+            "2026-12-20",
+            true,
+        );
+        ingest_snapshot(
+            &mut state3,
+            &[
+                make_conn("c_seed", "cdn.example.com", 650, 1300, "US-01"),
+                make_conn("c_other", "", 10, 20, "US-01"),
+            ],
+            3000,
+            "2026-12-20",
+            true,
+        );
+        let ip_bucket = state3
+            .deltas
+            .get(&("2026-12-20".to_owned(), "142.251.156.2".to_owned()))
+            .expect("other connection IP bucket must survive");
+        assert_eq!(ip_bucket.connections, 1);
+        assert_eq!(ip_bucket.upload, 10);
+        assert_eq!(ip_bucket.download, 20);
+        let cdn_bucket = state3
+            .deltas
+            .get(&("2026-12-20".to_owned(), "cdn.example.com".to_owned()))
+            .expect("cdn.example.com missing");
+        assert_eq!(cdn_bucket.connections, 0);
+        assert_eq!(cdn_bucket.upload, 150);
+        assert_eq!(cdn_bucket.download, 300);
     }
 }

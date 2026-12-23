@@ -122,6 +122,8 @@ export const AppProxyHomeView = ({
   const [inputValue, setInputValue] = useState('')
   const [bypassInput, setBypassInput] = useState('')
   const mountedRef = useRef(true)
+  const syncingRef = useRef(false)
+  const prevEnabledRef = useRef<boolean | null>(null)
   const statusReqIdRef = useRef(0)
 
   const enabled = Boolean(verge?.enable_app_proxy_mode)
@@ -167,9 +169,14 @@ export const AppProxyHomeView = ({
     }
   }, [])
 
-  // Fetch immediately on mount/mode change so returning to Home never lingers on a null status.
+  // Fetch once on mount, and only re-fetch on external `enabled` changes (e.g. Tray/Settings),
+  // avoiding duplicate status IPCs while `applyVergePatch` owns optimistic toggles.
   useEffect(() => {
-    void refreshStatus()
+    const prev = prevEnabledRef.current
+    prevEnabledRef.current = enabled
+    if (prev === null || (prev !== enabled && !syncingRef.current)) {
+      void refreshStatus()
+    }
   }, [enabled, refreshStatus])
 
   // Poll every 5s only while the page is visible and App Proxy is enabled.
@@ -221,7 +228,11 @@ export const AppProxyHomeView = ({
       options?: { refreshTunlessStatus?: boolean },
     ) => {
       const shouldRefreshStatus = options?.refreshTunlessStatus ?? true
+      syncingRef.current = true
       setSyncing(true)
+      if (patch.enable_app_proxy_mode === true && !enabled) {
+        setStatus(null)
+      }
       mutateVerge((prev) => ({ ...prev, ...patch }))
       try {
         await patchVerge(patch)
@@ -233,12 +244,13 @@ export const AppProxyHomeView = ({
         showNotice.error(err)
         throw err
       } finally {
+        syncingRef.current = false
         if (mountedRef.current) {
           setSyncing(false)
         }
       }
     },
-    [mutateVerge, patchVerge, refreshStatus],
+    [enabled, mutateVerge, patchVerge, refreshStatus],
   )
 
   const handleToggleEnabled = useLockFn(async (nextEnabled: boolean) => {
@@ -347,11 +359,8 @@ export const AppProxyHomeView = ({
     (groupName: string, nextNode: string, fixed?: string) => {
       if (!groupName || !nextNode) return
       selectProxy(groupName, nextNode, fixed)
-      if (tunEnabled && clashMode === 'global' && groupName !== 'GLOBAL') {
-        selectProxy('GLOBAL', nextNode)
-      }
     },
-    [clashMode, selectProxy, tunEnabled],
+    [selectProxy],
   )
 
   const addAppPaths = useLockFn(async (rawPaths: string[]): Promise<boolean> => {
@@ -610,7 +619,7 @@ export const AppProxyHomeView = ({
           action={
             <Switch
               edge="end"
-              disabled={syncing || tunlessMissing}
+              disabled={syncing || (!enabled && tunlessMissing)}
               checked={enabled}
               onChange={(_, val) => void handleToggleEnabled(val)}
             />

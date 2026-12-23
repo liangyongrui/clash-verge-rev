@@ -63,8 +63,7 @@ async fn reapply() {
     {
         crate::utils::resolve::dns::sync_public_dns().await;
         drop(_life);
-        drop(_config_write);
-        crate::core::app_proxy::resync_if_enabled().await;
+        crate::core::app_proxy::resync_if_enabled_holding_config_write().await;
         return;
     }
     if !proxy_control::has_network_service().await {

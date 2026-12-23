@@ -63,7 +63,6 @@ pub async fn change_clash_core(clash_core: std::string::String) -> CmdResult<Opt
 
             match CoreManager::global().restart_core().await {
                 Ok(_) => {
-                    crate::core::app_proxy::resync_if_enabled().await;
                     handle::Handle::notice(NoticeStatus::ConfigCoreChangeSuccess, clash_core.as_str());
                     handle::Handle::refresh_clash();
                     Ok(None)
@@ -95,7 +94,6 @@ pub async fn restart_core() -> CmdResult {
         .await
         .map_err(|error| proxy_aware_coded_error(&error, "CORE_RESTART_FAILED"));
     if result.is_ok() {
-        crate::core::app_proxy::resync_if_enabled().await;
         handle::Handle::refresh_clash();
     }
     result
@@ -107,7 +105,6 @@ pub async fn restart_core() -> CmdResult {
 pub async fn upgrade_clash_core(force: bool) -> CmdResult<feat::CoreUpgradeReport> {
     let report = feat::upgrade_core(force).await.with_error_code("CORE_UPGRADE_FAILED")?;
     if report.upgraded {
-        crate::core::app_proxy::resync_if_enabled().await;
         handle::Handle::refresh_clash();
     }
     Ok(report)

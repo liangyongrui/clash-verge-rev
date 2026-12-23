@@ -6,9 +6,7 @@ use clash_verge_logging::{Type, logging};
 use clash_verge_task::retry::{RetryError, RetryPolicy, retry};
 use clash_verge_task::scheduled_task::{self, CoalescingJob};
 use serde::{Deserialize, Serialize};
-#[cfg(target_os = "macos")]
-use std::collections::BTreeSet;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -401,6 +399,10 @@ async fn wait_for_upstream_ready(port: u16) -> Result<()> {
 
 pub async fn get_status() -> AppProxyStatus {
     let verge = Config::verge().await.data_arc();
+    get_status_for_verge(&verge).await
+}
+
+async fn get_status_for_verge(verge: &IVerge) -> AppProxyStatus {
     let supported = is_supported();
     let apps = verge
         .app_proxy_apps
@@ -413,7 +415,6 @@ pub async fn get_status() -> AppProxyStatus {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    drop(verge);
 
     let tunless_installed = is_tunless_installed();
     let mut result = AppProxyStatus {
@@ -469,14 +470,26 @@ pub async fn get_status() -> AppProxyStatus {
     result
 }
 
-/// Sync Tunless from the committed Verge configuration.
+/// Sync Tunless from the committed Verge configuration, serialized under `CONFIG_WRITE_LOCK`.
 pub async fn sync_from_config() -> Result<()> {
-    let _guard = APP_PROXY_SYNC_LOCK.lock().await;
+    if !is_supported() || handle::Handle::global().is_exiting() {
+        return Ok(());
+    }
+    let _config_write = Config::lock_config_write().await;
+    if handle::Handle::global().is_exiting() {
+        return Ok(());
+    }
     let verge = Config::verge().await.data_arc();
-    sync_from_verge_locked(&verge).await
+    sync_from_verge_holding_config_write(&verge).await
 }
 
-/// Sync Tunless from the in-flight Verge draft inside a config transaction.
+/// Sync Tunless from a specific Verge snapshot while the caller already holds `CONFIG_WRITE_LOCK`.
+pub(crate) async fn sync_from_verge_holding_config_write(verge: &IVerge) -> Result<()> {
+    let _guard = APP_PROXY_SYNC_LOCK.lock().await;
+    sync_from_verge_locked(verge).await
+}
+
+/// Sync Tunless from the in-flight Verge draft inside a config transaction (caller holds `CONFIG_WRITE_LOCK`).
 pub(crate) async fn sync_from_draft_in_tx() -> Result<()> {
     let _guard = APP_PROXY_SYNC_LOCK.lock().await;
     let verge = Config::verge().await.latest_arc();
@@ -484,7 +497,7 @@ pub(crate) async fn sync_from_draft_in_tx() -> Result<()> {
 }
 
 async fn sync_from_verge_locked(verge: &IVerge) -> Result<()> {
-    if !is_supported() {
+    if !is_supported() || handle::Handle::global().is_exiting() {
         return Ok(());
     }
 
@@ -513,6 +526,11 @@ async fn sync_from_verge_locked(verge: &IVerge) -> Result<()> {
     flush_user_dns_cache().await;
     wait_for_upstream_ready(port).await?;
     sleep(Duration::from_millis(300)).await;
+
+    // Re-check exit flag right before spawning `Tunless start` so quitting mid-wait cannot leave a zombie NE.
+    if handle::Handle::global().is_exiting() {
+        return Ok(());
+    }
 
     let upstream = format!("127.0.0.1:{port}");
     let mut cmd = tunless_command();
@@ -571,11 +589,6 @@ async fn sync_from_verge_locked(verge: &IVerge) -> Result<()> {
     Ok(())
 }
 
-pub async fn stop_best_effort() {
-    let _guard = APP_PROXY_SYNC_LOCK.lock().await;
-    stop_best_effort_locked(STOP_TIMEOUT).await;
-}
-
 /// Bounded stop for session-ending cleanup so an in-flight `Tunless start` cannot starve core shutdown.
 pub async fn stop_best_effort_bounded(lock_budget: Duration, stop_budget: Duration) {
     if !is_tunless_installed() {
@@ -617,8 +630,10 @@ async fn stop_best_effort_locked(stop_budget: Duration) {
 }
 
 /// Schedule a coalesced background resync when holding core locks (e.g., `lifecycle_lock`).
+/// The background worker acquires `CONFIG_WRITE_LOCK` before reading committed state so it can
+/// never race against an uncommitted config transaction.
 pub fn request_resync_if_enabled() {
-    if !is_supported() {
+    if !is_supported() || handle::Handle::global().is_exiting() {
         return;
     }
     RESYNC_JOB.request();
@@ -627,19 +642,30 @@ pub fn request_resync_if_enabled() {
 /// Re-sync Tunless after a core restart, mixed-port change, or macOS network change
 /// if App Proxy mode is active and Tunless is stopped, degraded, or pointing at a stale port.
 pub async fn resync_if_enabled() {
-    if !is_supported() {
+    if !is_supported() || handle::Handle::global().is_exiting() {
+        return;
+    }
+    let _config_write = Config::lock_config_write().await;
+    resync_if_enabled_holding_config_write().await;
+}
+
+/// Re-sync Tunless while the caller already holds `CONFIG_WRITE_LOCK` (strict lock order:
+/// `CONFIG_WRITE_LOCK` -> `APP_PROXY_SYNC_LOCK`).
+pub(crate) async fn resync_if_enabled_holding_config_write() {
+    if !is_supported() || handle::Handle::global().is_exiting() {
+        return;
+    }
+    let _guard = APP_PROXY_SYNC_LOCK.lock().await;
+    if handle::Handle::global().is_exiting() {
         return;
     }
     let verge = Config::verge().await.data_arc();
-    let active = is_app_proxy_active(&verge);
-    drop(verge);
-
-    if !active {
+    if !is_app_proxy_active(&verge) {
         return;
     }
 
     let expected_upstream = format!("127.0.0.1:{}", resolve_upstream_port().await);
-    let status = get_status().await;
+    let status = get_status_for_verge(&verge).await;
     let capture_degraded = status.capture.as_deref().is_some_and(|c| {
         let lower = c.to_ascii_lowercase();
         lower.contains("degraded") || lower.contains("paused")
@@ -658,34 +684,41 @@ pub async fn resync_if_enabled() {
             status.upstream,
             expected_upstream
         );
-        if let Err(err) = sync_from_config().await {
+        if let Err(err) = sync_from_verge_locked(&verge).await {
             logging!(warn, Type::Core, "Failed to re-sync Tunless app proxy: {err:#}");
         }
     }
 }
 
 pub async fn sync_on_startup() {
-    if !is_supported() {
+    if !is_supported() || handle::Handle::global().is_exiting() {
+        return;
+    }
+    let _config_write = Config::lock_config_write().await;
+    if handle::Handle::global().is_exiting() {
+        return;
+    }
+    let _guard = APP_PROXY_SYNC_LOCK.lock().await;
+    if handle::Handle::global().is_exiting() {
         return;
     }
     let verge = Config::verge().await.data_arc();
-    let active = is_app_proxy_active(&verge);
-    drop(verge);
 
-    if active {
-        if let Err(err) = sync_from_config().await {
+    if is_app_proxy_active(&verge) {
+        if let Err(err) = sync_from_verge_locked(&verge).await {
             logging!(warn, Type::Setup, "Failed to restore Tunless app proxy on startup: {err:#}");
         }
     } else if is_tunless_installed() {
-        // Clean up a stale Tunless session left running after a previous crash or force-quit.
-        let status = get_status().await;
-        if status.running {
+        // Clean up a stale Tunless session left running after a previous crash or force-quit,
+        // holding both CONFIG_WRITE_LOCK and APP_PROXY_SYNC_LOCK so we cannot kill a newly enabled session.
+        let status = get_status_for_verge(&verge).await;
+        if status.running && !handle::Handle::global().is_exiting() {
             logging!(
                 info,
                 Type::Setup,
                 "App proxy is disabled on startup but Tunless is still running; stopping stale session"
             );
-            stop_best_effort().await;
+            stop_best_effort_locked(STOP_TIMEOUT).await;
         }
     }
 }

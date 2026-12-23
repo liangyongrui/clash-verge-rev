@@ -87,9 +87,6 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
     const { icon_png: common_icon_png, icon_ico: common_icon_ico } =
       await getIcons(icon_dir, 'common')
 
-    const { icon_png: sysproxy_icon_png, icon_ico: sysproxy_icon_ico } =
-      await getIcons(icon_dir, 'sysproxy')
-
     const { icon_png: tun_icon_png, icon_ico: tun_icon_ico } = await getIcons(
       icon_dir,
       'tun',
@@ -100,10 +97,14 @@ export const LayoutViewer = forwardRef<DialogRef>((_, ref) => {
     } else {
       setCommonIcon(common_icon_png)
     }
-    if (await exists(sysproxy_icon_ico)) {
-      setSysproxyIcon(sysproxy_icon_ico)
-    } else {
-      setSysproxyIcon(sysproxy_icon_png)
+    if (OS !== 'macos') {
+      const { icon_png: sysproxy_icon_png, icon_ico: sysproxy_icon_ico } =
+        await getIcons(icon_dir, 'sysproxy')
+      if (await exists(sysproxy_icon_ico)) {
+        setSysproxyIcon(sysproxy_icon_ico)
+      } else {
+        setSysproxyIcon(sysproxy_icon_png)
+      }
     }
     if (await exists(tun_icon_ico)) {
       setTunIcon(tun_icon_ico)

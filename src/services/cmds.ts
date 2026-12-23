@@ -19,7 +19,6 @@ import type {
 
 export type {
   AppProxyStatus,
-  BackgroundDomainTrafficDelta,
   BackgroundDomainTrafficDrain,
   RunningMode,
   RunStateView_Serialize as RunState,

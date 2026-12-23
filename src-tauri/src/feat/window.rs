@@ -25,9 +25,20 @@ const DNS_RESTORE_TIMEOUT: Duration =
 #[cfg(not(target_os = "macos"))]
 const DNS_RESTORE_TIMEOUT: Duration = Duration::ZERO;
 
+#[cfg(target_os = "macos")]
+const SESSION_ENDING_TUNLESS_LOCK_BUDGET: Duration = Duration::from_millis(1500);
+#[cfg(target_os = "macos")]
+const SESSION_ENDING_TUNLESS_STOP_BUDGET: Duration = Duration::from_millis(1500);
+#[cfg(target_os = "macos")]
+const SESSION_ENDING_TUNLESS_TIMEOUT: Duration =
+    SESSION_ENDING_TUNLESS_LOCK_BUDGET.saturating_add(SESSION_ENDING_TUNLESS_STOP_BUDGET);
+#[cfg(not(target_os = "macos"))]
+const SESSION_ENDING_TUNLESS_TIMEOUT: Duration = Duration::ZERO;
+
 // Backstop for when the cleanup's own deadlines cannot fire.
 const SESSION_ENDING_HARD_DEADLINE: Duration = SESSION_ENDING_STOP_TIMEOUT
     .saturating_add(DNS_RESTORE_TIMEOUT)
+    .saturating_add(SESSION_ENDING_TUNLESS_TIMEOUT)
     .saturating_add(Duration::from_secs(1));
 
 #[derive(Debug, Clone, Default)]
@@ -180,13 +191,19 @@ pub async fn quit() {
     logging!(debug, Type::System, "启动退出流程");
     let cleanup_result = run_exit_cleanup_flow(NoticeStatus::AppQuitCoreStopFailed).await;
 
+    if should_abort_exit_after_cleanup(cleanup_result.core_stopped) {
+        return;
+    }
+
     utils::server::shutdown_embedded_server();
     let app_handle = handle::Handle::app_handle();
     app_handle.exit(if cleanup_result.all_success { 0 } else { 1 });
 }
 
 pub async fn clean_async() -> CleanupResult {
-    crate::core::app_proxy::stop_best_effort().await;
+    // Bounded so an in-flight background `Tunless start` cannot stall interactive quit for 35s;
+    // `is_exiting()` is already set before `clean_async()` runs, preventing late background starts.
+    crate::core::app_proxy::stop_best_effort_bounded(Duration::from_secs(2), Duration::from_secs(3)).await;
     let stop_error = Mutex::new(None);
     let mut result = run_interactive_cleanup_transition(
         || async {
@@ -264,7 +281,12 @@ where
 }
 
 async fn clean_session_ending_best_effort() -> CleanupResult {
-    crate::core::app_proxy::stop_best_effort_bounded(Duration::from_secs(2), Duration::from_secs(2)).await;
+    #[cfg(target_os = "macos")]
+    crate::core::app_proxy::stop_best_effort_bounded(
+        SESSION_ENDING_TUNLESS_LOCK_BUDGET,
+        SESSION_ENDING_TUNLESS_STOP_BUDGET,
+    )
+    .await;
     logging!(
         info,
         Type::System,

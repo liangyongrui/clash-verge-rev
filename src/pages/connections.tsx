@@ -125,7 +125,7 @@ const ConnectionsPage = () => {
   } = useConnectionData({ enabled: pageVisible })
   const {
     response: { data: traffic },
-  } = useTrafficData({ enabled: pageVisible })
+  } = useTrafficData({ enabled: pageVisible && connectionsType !== 'domains' })
 
   const [setting, setSetting] = useConnectionSetting()
 

@@ -5,6 +5,14 @@ use serde_yaml_ng::Mapping;
 use tokio::sync::MutexGuard;
 
 pub async fn patch_clash(patch: &Mapping) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    if let Some(mode) = patch.get("mode").and_then(serde_yaml_ng::Value::as_str)
+        && !mode.eq_ignore_ascii_case("rule")
+        && !Config::verge().await.data_arc().enable_tun_mode.unwrap_or(false)
+    {
+        anyhow::bail!("Clash mode stays in rule mode unless Global TUN fallback is enabled");
+    }
+
     let config_write = Config::try_lock_config_write()?;
     super::executor::apply(
         &config_write,

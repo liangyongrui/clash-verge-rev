@@ -125,6 +125,7 @@ export const AppProxyDomainCard = ({
       () => undefined,
     )
     if (root && root !== item.domain) {
+      if (!anchorEl.isConnected) return
       setBypassMenu({ anchorEl, exact: item.domain, root })
       return
     }

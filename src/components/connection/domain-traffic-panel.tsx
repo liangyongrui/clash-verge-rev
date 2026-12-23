@@ -248,6 +248,7 @@ export const DomainTrafficPanel = ({
       () => undefined,
     )
     if (root && root !== item.domain) {
+      if (!anchorEl.isConnected) return
       setBypassMenu({ anchorEl, exact: item.domain, root })
       return
     }

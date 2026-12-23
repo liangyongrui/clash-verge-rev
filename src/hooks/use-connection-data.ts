@@ -1,12 +1,31 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
 import { type ConnectionFrame, MihomoWebSocket } from 'tauri-plugin-mihomo-api'
 
-import { ingestConnectionsSnapshot } from '@/services/domain-traffic'
+import { drainBackgroundDomainTraffic } from '@/services/cmds'
+import {
+  ingestConnectionsSnapshot,
+  mergeBackgroundDomainTraffic,
+} from '@/services/domain-traffic'
 
 const MAX_CLOSED_CONNS_NUM = 500
 const CONNECTION_UPDATE_THROTTLE_MS = 500
 const HIDDEN_CONNECTION_UPDATE_THROTTLE_MS = 2_000
 const CONNECTION_RECONNECT_DELAY_MS = 1_000
+
+let backgroundDrainPromise: Promise<void> | null = null
+
+const ensureBackgroundDomainTrafficDrained = () => {
+  if (!backgroundDrainPromise) {
+    backgroundDrainPromise = drainBackgroundDomainTraffic()
+      .then((drain) => {
+        if (drain.deltas.length > 0 || drain.activeBaselines.length > 0) {
+          mergeBackgroundDomainTraffic(drain)
+        }
+      })
+      .catch(() => {})
+  }
+  return backgroundDrainPromise
+}
 
 type ConnectionMetadata = IConnectionsItem['metadata']
 type ConnectionListener = () => void
@@ -390,7 +409,12 @@ const handleSummary = (payload: ConnectionSummaryPayload) => {
 
 const connectionSupervisor = createSocketSupervisor({
   listeners: connectionListeners,
-  connectSocket: () => MihomoWebSocket.connect_connections(),
+  connectSocket: async () => {
+    // Always merge lightweight-mode deltas and active baselines before the first
+    // WebSocket frame can arrive, regardless of which route mounts first.
+    await ensureBackgroundDomainTrafficDrained()
+    return MihomoWebSocket.connect_connections()
+  },
   onData: enqueueConnectionMessage,
   closeLogLabel: 'connection',
   onIdle: clearPendingMessage,
@@ -456,12 +480,11 @@ export const useConnectionData = (options?: { enabled?: boolean }) => {
   }
 }
 
-export const useBackgroundConnectionTracker = (enabled = true) => {
+export const useBackgroundConnectionTracker = () => {
   useEffect(() => {
-    if (!enabled) return
     const noop = () => {}
     return subscribeConnectionData(noop)
-  }, [enabled])
+  }, [])
 }
 
 export const useConnectionSummaryData = (options?: { enabled?: boolean }) => {

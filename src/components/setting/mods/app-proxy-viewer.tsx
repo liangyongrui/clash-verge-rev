@@ -30,7 +30,7 @@ import {
 import { open as openFileDialog } from '@tauri-apps/plugin-dialog'
 import { useLockFn } from 'ahooks'
 import type { Ref } from 'react'
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { BaseDialog, type DialogRef, Switch } from '@/components/base'
@@ -71,8 +71,15 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
   const [inputValue, setInputValue] = useState<string>('')
   const [bypassInput, setBypassInput] = useState<string>('')
   const openRef = useRef(false)
+  const savingRef = useRef(false)
   const statusReqIdRef = useRef(0)
   const dialogLoadIdRef = useRef(0)
+
+  useEffect(() => {
+    return () => {
+      openRef.current = false
+    }
+  }, [])
 
   const { data: installedApps = [] } = useQuery({
     queryKey: ['app-proxy-installed-apps'],
@@ -102,6 +109,7 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
 
   const loadDialogData = useCallback(async () => {
     const loadId = ++dialogLoadIdRef.current
+    const statusReqId = ++statusReqIdRef.current
     const savedGroup = verge?.app_proxy_group ?? ''
     setSelectedApps([...(verge?.app_proxy_apps ?? [])])
     setSelectedGroup(savedGroup)
@@ -116,11 +124,15 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
       getRuntimeConfig(),
     ])
 
-    if (!openRef.current || loadId !== dialogLoadIdRef.current) return
+    if (!openRef.current) return
 
-    if (statusRes.status === 'fulfilled') {
+    if (
+      statusRes.status === 'fulfilled' &&
+      statusReqId === statusReqIdRef.current
+    ) {
       setStatus(statusRes.value)
     }
+    if (loadId !== dialogLoadIdRef.current) return
     if (runtimeRes.status === 'fulfilled') {
       const allGroups = (runtimeRes.value?.['proxy-groups'] ?? []).filter(
         (g) => Boolean(g.name) && !isInternalAppProxyGroup(g.name),
@@ -157,6 +169,7 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
       void loadDialogData()
     },
     close: () => {
+      if (savingRef.current) return
       openRef.current = false
       setOpen(false)
     },
@@ -241,6 +254,7 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
   }, [])
 
   const saveConfig = useLockFn(async (enableAfterSave: boolean) => {
+    savingRef.current = true
     setSaving(true)
     try {
       // Fold any pending typed inputs so users do not lose text if they click Save before clicking "+".
@@ -321,25 +335,31 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
       mutateVerge()
       showNotice.error(err)
     } finally {
+      savingRef.current = false
       setSaving(false)
     }
   })
 
   const handleResync = useLockFn(async () => {
+    const reqId = ++statusReqIdRef.current
     setLoadingStatus(true)
     try {
       const res = await mutate(() => syncAppProxy(), {
         id: 'patch-verge-config',
         errorNotice: false,
       })
-      if (res.ok && openRef.current) {
+      if (res.ok && openRef.current && reqId === statusReqIdRef.current) {
         setStatus(res.value)
       }
       showNotice.success('home.components.appProxyHome.resyncSuccess')
     } catch (err) {
-      showNotice.error(err)
+      if (openRef.current && reqId === statusReqIdRef.current) {
+        showNotice.error(err)
+      }
     } finally {
-      setLoadingStatus(false)
+      if (reqId === statusReqIdRef.current) {
+        setLoadingStatus(false)
+      }
     }
   })
 
@@ -422,10 +442,12 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
       cancelBtn={t('shared.actions.cancel')}
       loading={saving}
       onClose={() => {
+        if (savingRef.current) return
         openRef.current = false
         setOpen(false)
       }}
       onCancel={() => {
+        if (savingRef.current) return
         openRef.current = false
         setOpen(false)
       }}
@@ -458,7 +480,11 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
           </Typography>
         )}
 
-        <FormControl fullWidth size="small">
+        <FormControl
+          fullWidth
+          size="small"
+          data-setting-target="settings.modals.appProxy.fields.proxyGroup"
+        >
           <InputLabel id="app-proxy-group-label">
             {t('settings.modals.appProxy.fields.proxyGroup')}
           </InputLabel>
@@ -479,7 +505,12 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
           </Select>
         </FormControl>
 
-        <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+        <Stack
+          direction="row"
+          spacing={1}
+          sx={{ alignItems: 'center' }}
+          data-setting-target="settings.modals.appProxy.fields.addApp"
+        >
           <Autocomplete
             freeSolo
             fullWidth
@@ -654,6 +685,7 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
 
         <Box>
           <Box
+            data-setting-target="settings.modals.appProxy.fields.directCn"
             sx={{
               display: 'flex',
               alignItems: 'center',
@@ -674,6 +706,7 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
           </Box>
 
           <Box
+            data-setting-target="settings.modals.appProxy.fields.preserveProfileRules"
             sx={{
               display: 'flex',
               alignItems: 'center',
@@ -707,6 +740,7 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
             direction="row"
             spacing={1}
             sx={{ alignItems: 'center', mb: 1 }}
+            data-setting-target="settings.modals.appProxy.fields.addBypass"
           >
             <TextField
               fullWidth

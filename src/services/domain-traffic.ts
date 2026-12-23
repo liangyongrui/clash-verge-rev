@@ -1,9 +1,6 @@
 import { useCallback, useSyncExternalStore } from 'react'
 
-import type {
-  BackgroundDomainTrafficDelta,
-  BackgroundDomainTrafficDrain,
-} from '@/services/cmds'
+import type { BackgroundDomainTrafficDrain } from '@/services/cmds'
 import {
   APP_PROXY_DNS_OUTBOUND,
   ipMatchesCidr,
@@ -110,10 +107,13 @@ interface TrackedActiveConn {
   isDirect: boolean
   upload: number
   download: number
+  countedAllUpload: number
+  countedAllDownload: number
+  countedAllConn: boolean
   dayKey: string
   dayUpload: number
   dayDownload: number
-  countedInStats: boolean
+  countedDayConn: boolean
 }
 
 type Listener = () => void
@@ -286,6 +286,7 @@ function subtractFromDomainMap(
   isDirect: boolean,
   upload: number,
   download: number,
+  decrementConn: boolean,
 ) {
   const oldEntry = target.get(domain)
   if (!oldEntry) return
@@ -298,7 +299,9 @@ function subtractFromDomainMap(
     oldEntry.proxyUpload = Math.max(0, oldEntry.proxyUpload - upload)
     oldEntry.proxyDownload = Math.max(0, oldEntry.proxyDownload - download)
   }
-  oldEntry.connections = Math.max(0, oldEntry.connections - 1)
+  if (decrementConn) {
+    oldEntry.connections = Math.max(0, oldEntry.connections - 1)
+  }
   if (
     oldEntry.connections === 0 &&
     oldEntry.upload === 0 &&
@@ -352,6 +355,7 @@ function subtractDailyDelta(
   isDirect: boolean,
   upload: number,
   download: number,
+  decrementConn: boolean,
 ) {
   const bucket = dailyMap.get(dayKey)
   if (!bucket) return
@@ -364,8 +368,17 @@ function subtractDailyDelta(
     bucket.proxyUpload = Math.max(0, bucket.proxyUpload - upload)
     bucket.proxyDownload = Math.max(0, bucket.proxyDownload - download)
   }
-  bucket.connections = Math.max(0, bucket.connections - 1)
-  subtractFromDomainMap(bucket.domains, domain, isDirect, upload, download)
+  if (decrementConn) {
+    bucket.connections = Math.max(0, bucket.connections - 1)
+  }
+  subtractFromDomainMap(
+    bucket.domains,
+    domain,
+    isDirect,
+    upload,
+    download,
+    decrementConn,
+  )
   if (
     bucket.connections === 0 &&
     bucket.upload === 0 &&
@@ -635,10 +648,13 @@ export function ingestConnectionsSnapshot(
         isDirect: false,
         upload,
         download,
+        countedAllUpload: 0,
+        countedAllDownload: 0,
+        countedAllConn: false,
         dayKey,
         dayUpload: 0,
         dayDownload: 0,
-        countedInStats: false,
+        countedDayConn: false,
       })
       continue
     }
@@ -655,10 +671,13 @@ export function ingestConnectionsSnapshot(
         isDirect: false,
         upload,
         download,
+        countedAllUpload: 0,
+        countedAllDownload: 0,
+        countedAllConn: false,
         dayKey,
         dayUpload: 0,
         dayDownload: 0,
-        countedInStats: false,
+        countedDayConn: false,
       })
       continue
     }
@@ -673,18 +692,25 @@ export function ingestConnectionsSnapshot(
     const newDeltaUp = prev ? Math.max(0, upload - prev.upload) : upload
     const newDeltaDown = prev ? Math.max(0, download - prev.download) : download
 
-    // When TLS/HTTP SNI resolves after an initial IP-only frame, migrate prior bytes
-    // and connection count from the IP bucket into the resolved domain bucket.
+    // When TLS/HTTP SNI resolves after an initial IP-only frame, migrate only the bytes and
+    // connection count that were actually attributed to the old IP bucket in this session.
     if (prev && prev.domain && prev.domain !== domain) {
-      if (prev.countedInStats) {
+      const migratedAllUp = prev.countedAllUpload
+      const migratedAllDown = prev.countedAllDownload
+      const hasAllContribution =
+        migratedAllUp > 0 || migratedAllDown > 0 || prev.countedAllConn
+      if (hasAllContribution) {
         subtractFromDomainMap(
           domainMap,
           prev.domain,
           prev.isDirect,
-          prev.upload,
-          prev.download,
+          migratedAllUp,
+          migratedAllDown,
+          prev.countedAllConn,
         )
       }
+      const totalAllUp = migratedAllUp + newDeltaUp
+      const totalAllDown = migratedAllDown + newDeltaDown
       applyEntryDelta(domainMap, {
         domain,
         isIp,
@@ -692,20 +718,23 @@ export function ingestConnectionsSnapshot(
         route,
         outbound,
         now,
-        deltaUp: prev.countedInStats ? upload : newDeltaUp,
-        deltaDown: prev.countedInStats ? download : newDeltaDown,
-        countNewConn: prev.countedInStats,
+        deltaUp: totalAllUp,
+        deltaDown: totalAllDown,
+        countNewConn: prev.countedAllConn,
       })
 
       const migratedDayUp = prev.dayUpload
       const migratedDayDown = prev.dayDownload
-      if (prev.countedInStats) {
+      const hasDayContribution =
+        migratedDayUp > 0 || migratedDayDown > 0 || prev.countedDayConn
+      if (hasDayContribution) {
         subtractDailyDelta(
           prev.dayKey,
           prev.domain,
           prev.isDirect,
           migratedDayUp,
           migratedDayDown,
+          prev.countedDayConn,
         )
       }
 
@@ -721,21 +750,23 @@ export function ingestConnectionsSnapshot(
           now,
           deltaUp: totalDayUp,
           deltaDown: totalDayDown,
-          countNewConn: prev.countedInStats,
+          countNewConn: prev.countedDayConn,
         })
         seenActive.set(conn.id, {
           domain,
           isDirect,
           upload,
           download,
+          countedAllUpload: totalAllUp,
+          countedAllDownload: totalAllDown,
+          countedAllConn: prev.countedAllConn,
           dayKey,
           dayUpload: totalDayUp,
           dayDownload: totalDayDown,
-          countedInStats:
-            prev.countedInStats || totalDayUp > 0 || totalDayDown > 0,
+          countedDayConn: prev.countedDayConn,
         })
       } else {
-        if (prev.countedInStats) {
+        if (hasDayContribution) {
           addDailyDelta(prev.dayKey, {
             domain,
             isIp,
@@ -745,7 +776,7 @@ export function ingestConnectionsSnapshot(
             now,
             deltaUp: migratedDayUp,
             deltaDown: migratedDayDown,
-            countNewConn: true,
+            countNewConn: prev.countedDayConn,
           })
         }
         if (newDeltaUp > 0 || newDeltaDown > 0) {
@@ -765,10 +796,13 @@ export function ingestConnectionsSnapshot(
             isDirect,
             upload,
             download,
+            countedAllUpload: totalAllUp,
+            countedAllDownload: totalAllDown,
+            countedAllConn: prev.countedAllConn,
             dayKey,
             dayUpload: newDeltaUp,
             dayDownload: newDeltaDown,
-            countedInStats: true,
+            countedDayConn: true,
           })
         } else {
           seenActive.set(conn.id, {
@@ -776,10 +810,13 @@ export function ingestConnectionsSnapshot(
             isDirect,
             upload,
             download,
+            countedAllUpload: totalAllUp,
+            countedAllDownload: totalAllDown,
+            countedAllConn: prev.countedAllConn,
             dayKey: prev.dayKey,
             dayUpload: migratedDayUp,
             dayDownload: migratedDayDown,
-            countedInStats: prev.countedInStats,
+            countedDayConn: prev.countedDayConn,
           })
         }
       }
@@ -813,6 +850,12 @@ export function ingestConnectionsSnapshot(
     const nextDayDown = countNewConnForDay
       ? newDeltaDown
       : (prev?.dayDownload ?? 0) + newDeltaDown
+    const nextAllUp = (prev?.countedAllUpload ?? 0) + newDeltaUp
+    const nextAllDown = (prev?.countedAllDownload ?? 0) + newDeltaDown
+    const nextAllConn = Boolean(prev?.countedAllConn || isNewConn)
+    const nextDayConn = Boolean(
+      (prev && !rolledDay && prev.countedDayConn) || countNewConnForDay,
+    )
 
     addDailyDelta(dayKey, {
       domain,
@@ -831,10 +874,13 @@ export function ingestConnectionsSnapshot(
       isDirect,
       upload,
       download,
+      countedAllUpload: nextAllUp,
+      countedAllDownload: nextAllDown,
+      countedAllConn: nextAllConn,
       dayKey,
       dayUpload: nextDayUp,
       dayDownload: nextDayDown,
-      countedInStats: true,
+      countedDayConn: nextDayConn,
     })
     changed = true
   }
@@ -855,15 +901,13 @@ export function ingestConnectionsSnapshot(
 }
 
 export function mergeBackgroundDomainTraffic(
-  payload: BackgroundDomainTrafficDrain | BackgroundDomainTrafficDelta[],
+  payload: BackgroundDomainTrafficDrain,
 ) {
-  const deltas = Array.isArray(payload) ? payload : payload.deltas
-  const activeBaselines = Array.isArray(payload)
-    ? []
-    : (payload.activeBaselines ?? [])
+  const { deltas, activeBaselines = [] } = payload
 
-  // Seed active connection baselines from the Rust lightweight collector so surviving
-  // connections only accrue new bytes once the WebView WebSocket takes over.
+  // Seed active connection baselines from the Rust lightweight collector with zero
+  // frontend-session attribution so surviving connections only accrue post-handoff bytes
+  // (even if SNI resolves immediately after reopening the WebView).
   for (const baseline of activeBaselines) {
     if (!baseline.id) continue
     const existing = seenActive.get(baseline.id)
@@ -877,12 +921,15 @@ export function mergeBackgroundDomainTraffic(
         isDirect: Boolean(baseline.isDirect),
         upload: Math.max(0, baseline.upload || 0),
         download: Math.max(0, baseline.download || 0),
+        countedAllUpload: 0,
+        countedAllDownload: 0,
+        countedAllConn: false,
         dayKey: isValidDateKey(baseline.dayKey)
           ? baseline.dayKey
           : formatLocalDateKey(Date.now()),
-        dayUpload: Math.max(0, baseline.dayUpload || 0),
-        dayDownload: Math.max(0, baseline.dayDownload || 0),
-        countedInStats: false,
+        dayUpload: 0,
+        dayDownload: 0,
+        countedDayConn: false,
       })
     }
   }
@@ -1016,16 +1063,32 @@ export function resetDomainTraffic(dayKey?: string) {
     }
     for (const active of seenActive.values()) {
       if (active.dayKey === dayKey) {
+        active.countedAllUpload = Math.max(
+          0,
+          active.countedAllUpload - active.dayUpload,
+        )
+        active.countedAllDownload = Math.max(
+          0,
+          active.countedAllDownload - active.dayDownload,
+        )
+        if (active.countedAllUpload === 0 && active.countedAllDownload === 0) {
+          active.countedAllConn = false
+        }
         active.dayUpload = 0
         active.dayDownload = 0
+        active.countedDayConn = false
       }
     }
   } else {
     domainMap.clear()
     dailyMap.clear()
     for (const active of seenActive.values()) {
+      active.countedAllUpload = 0
+      active.countedAllDownload = 0
+      active.countedAllConn = false
       active.dayUpload = 0
       active.dayDownload = 0
+      active.countedDayConn = false
     }
     startedAt = Date.now()
   }

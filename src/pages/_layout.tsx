@@ -1,7 +1,7 @@
 import { Paper, ThemeProvider } from '@mui/material'
 import dayjs from 'dayjs'
 import relativeTime from 'dayjs/plugin/relativeTime'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo } from 'react'
 import { Outlet, useNavigate } from 'react-router'
 
 import { BaseErrorBoundary } from '@/components/base'
@@ -18,8 +18,6 @@ import { useI18n } from '@/hooks/use-i18n'
 import { useVerge } from '@/hooks/use-verge'
 import { useWindowDecorations } from '@/hooks/use-window'
 import { useEventBus } from '@/services/bus'
-import { drainBackgroundDomainTraffic } from '@/services/cmds'
-import { mergeBackgroundDomainTraffic } from '@/services/domain-traffic'
 import { handleNoticeMessage } from '@/services/notice-handlers'
 import { useThemeMode } from '@/services/states'
 import getSystem from '@/utils/get-system'
@@ -122,28 +120,9 @@ const Layout = () => {
     [navigate],
   )
 
-  const [backgroundTrafficReady, setBackgroundTrafficReady] = useState(false)
-
   useEventBus(handleNotice)
   usePendingFailures()
-  useBackgroundConnectionTracker(backgroundTrafficReady)
-
-  useEffect(() => {
-    let active = true
-    void drainBackgroundDomainTraffic()
-      .then((drain) => {
-        if (drain.deltas.length > 0 || drain.activeBaselines.length > 0) {
-          mergeBackgroundDomainTraffic(drain)
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (active) setBackgroundTrafficReady(true)
-      })
-    return () => {
-      active = false
-    }
-  }, [])
+  useBackgroundConnectionTracker()
 
   useEffect(() => {
     if (language) {

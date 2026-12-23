@@ -297,7 +297,7 @@ const PRIVATE_IP_CIDRS: &[&str] = &[
     "fe80::/10",
 ];
 
-fn needs_outbound_alias(target: &str) -> bool {
+fn needs_doh_outbound_alias(target: &str) -> bool {
     target != "DIRECT"
         && (target.is_empty()
             || !target
@@ -305,8 +305,12 @@ fn needs_outbound_alias(target: &str) -> bool {
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')))
 }
 
+fn needs_rule_outbound_alias(target: &str) -> bool {
+    target != "DIRECT" && (target.is_empty() || target.contains([',', '\r', '\n']))
+}
+
 fn ensure_outbound_alias(config: &mut Mapping, target: &str) -> std::string::String {
-    if !needs_outbound_alias(target) {
+    if !needs_doh_outbound_alias(target) {
         return target.to_owned();
     }
 
@@ -456,7 +460,12 @@ fn apply_app_proxy_config(
     use crate::core::app_proxy::{BypassEntry, classify_bypass_entry};
 
     let target = resolve_app_proxy_target(&config, requested_group);
-    let safe_target = ensure_outbound_alias(&mut config, &target);
+    let safe_doh_target = ensure_outbound_alias(&mut config, &target);
+    let safe_match_target = if needs_rule_outbound_alias(&target) {
+        safe_doh_target.as_str()
+    } else {
+        target.as_str()
+    };
 
     let mut tun = take_mapping(&mut config, "tun");
     tun.insert(Value::from("enable"), Value::from(false));
@@ -563,15 +572,15 @@ fn apply_app_proxy_config(
         );
     }
 
-    let doh_servers = if safe_target == "DIRECT" {
+    let doh_servers = if safe_doh_target == "DIRECT" {
         vec![
             Value::from("https://1.1.1.1/dns-query"),
             Value::from("https://8.8.8.8/dns-query"),
         ]
     } else {
         vec![
-            Value::from(format!("https://1.1.1.1/dns-query#{safe_target}")),
-            Value::from(format!("https://8.8.8.8/dns-query#{safe_target}")),
+            Value::from(format!("https://1.1.1.1/dns-query#{safe_doh_target}")),
+            Value::from(format!("https://8.8.8.8/dns-query#{safe_doh_target}")),
         ]
     };
     dns.insert(Value::from("nameserver"), Value::Sequence(doh_servers));
@@ -620,11 +629,11 @@ fn apply_app_proxy_config(
         });
         rules.extend(existing_rules);
         if !has_match_rule {
-            rules.push(Value::from(format!("MATCH,{safe_target}")));
+            rules.push(Value::from(format!("MATCH,{safe_match_target}")));
         }
     } else {
         config.remove("rule-providers");
-        rules.push(Value::from(format!("MATCH,{safe_target}")));
+        rules.push(Value::from(format!("MATCH,{safe_match_target}")));
     }
     config.insert(Value::from("rules"), Value::Sequence(rules));
 
@@ -1171,5 +1180,16 @@ proxy-groups:
             .filter_map(Value::as_str)
             .collect();
         assert!(skip_dst.contains(&"10.99.0.0/16"));
+
+        // Percent/non-ASCII group uses alias in DoH fragment, while MATCH keeps the readable group name
+        // (only comma/newline group names need alias in MATCH rules).
+        let rules: Vec<&str> = out
+            .get("rules")
+            .and_then(Value::as_sequence)
+            .expect("rules sequence")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(rules.last().copied(), Some("MATCH,50%倍率"));
     }
 }

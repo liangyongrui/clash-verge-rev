@@ -163,9 +163,7 @@ export const AppProxyOutboundPicker = ({
     try {
       const testUrl =
         effectiveGroup.testUrl?.trim() || defaultLatencyTest?.trim() || ''
-      if (testUrl) {
-        delayManager.setUrl(effectiveGroup.name, testUrl)
-      }
+      delayManager.setUrl(effectiveGroup.name, testUrl)
       await delayManager.checkListDelay(
         groupMembers,
         effectiveGroup.name,

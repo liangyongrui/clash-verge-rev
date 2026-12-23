@@ -62,12 +62,13 @@ export const DailyTrafficChart = ({
   const isDense = series.length > 10
   const barTrackHeight = compact ? 48 : 80
 
-  const { maxTotal, periodTotal, activeDays, peakDate } = useMemo(() => {
+  const { maxTotal, periodTotal, activeDays, peakIndex } = useMemo(() => {
     let max = 0
     let sum = 0
     let daysWithTraffic = 0
-    let peak: string | null = null
-    for (const day of series) {
+    let peak = -1
+    for (let i = 0; i < series.length; i += 1) {
+      const day = series[i]
       const total = day.upload + day.download
       sum += total
       if (total > 0) {
@@ -75,16 +76,24 @@ export const DailyTrafficChart = ({
       }
       if (total > max) {
         max = total
-        peak = day.date
+        peak = i
       }
     }
     return {
       maxTotal: max || 1,
       periodTotal: sum,
       activeDays: daysWithTraffic,
-      peakDate: peak,
+      peakIndex: peak,
     }
   }, [series])
+
+  const selectedIndex = selectedDate
+    ? series.findIndex((day) => day.date === selectedDate)
+    : -1
+  const todayIndex = series.findIndex((day) => day.date === todayKey)
+  const denseTodayLabelShown =
+    todayIndex >= 0 &&
+    (selectedIndex === -1 || Math.abs(todayIndex - selectedIndex) >= 3)
 
   const dailyAverage =
     activeDays > 0 ? Math.round(periodTotal / activeDays) : 0
@@ -202,14 +211,22 @@ export const DailyTrafficChart = ({
             : theme.palette.primary.main
 
           const showTopValue =
-            !isDense || isSelected || (total > 0 && day.date === peakDate)
+            !isDense ||
+            isSelected ||
+            (total > 0 &&
+              index === peakIndex &&
+              (selectedIndex === -1 || Math.abs(peakIndex - selectedIndex) > 3))
+          const isPeriodicAnchor =
+            index === 0 || index === series.length - 1 || index % 5 === 0
+          const collidesWithSelected =
+            selectedIndex >= 0 && Math.abs(index - selectedIndex) < 3
+          const collidesWithToday =
+            denseTodayLabelShown && Math.abs(index - todayIndex) < 3
           const showBottomLabel =
             !isDense ||
-            isToday ||
             isSelected ||
-            index === 0 ||
-            index === series.length - 1 ||
-            index % 5 === 0
+            (isToday && denseTodayLabelShown) ||
+            (isPeriodicAnchor && !collidesWithSelected && !collidesWithToday)
           const denseLabelAlign =
             index <= 1
               ? { left: 0, transform: 'none' }
@@ -407,28 +424,44 @@ export const DailyTrafficChart = ({
                   )}
                 </Box>
 
-                <Typography
-                  variant="caption"
-                  noWrap
+                <Box
                   sx={{
-                    fontSize: isDense ? 9.5 : 10.5,
-                    lineHeight: 1.2,
-                    minHeight: 13,
-                    color:
-                      isSelected || isToday
-                        ? 'primary.main'
-                        : 'text.secondary',
-                    fontWeight: isSelected || isToday ? 600 : 400,
-                    visibility: showBottomLabel ? 'visible' : 'hidden',
+                    position: 'relative',
+                    width: '100%',
+                    height: 13,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    overflow: 'visible',
                   }}
                 >
-                  {formatShortDateLabel(
-                    day.date,
-                    todayKey,
-                    t('connections.domainStats.rangeToday'),
-                    isDense,
+                  {showBottomLabel && (
+                    <Typography
+                      variant="caption"
+                      noWrap
+                      sx={{
+                        position: isDense ? 'absolute' : 'static',
+                        ...(isDense ? denseLabelAlign : {}),
+                        whiteSpace: 'nowrap',
+                        fontSize: isDense ? 9.5 : 10.5,
+                        lineHeight: 1.2,
+                        color:
+                          isSelected || isToday
+                            ? readablePrimary
+                            : 'text.secondary',
+                        fontWeight: isSelected || isToday ? 600 : 400,
+                        pointerEvents: 'none',
+                      }}
+                    >
+                      {formatShortDateLabel(
+                        day.date,
+                        todayKey,
+                        t('connections.domainStats.rangeToday'),
+                        isDense,
+                      )}
+                    </Typography>
                   )}
-                </Typography>
+                </Box>
               </Box>
             </Tooltip>
           )

@@ -211,23 +211,26 @@ describe('domain-traffic', () => {
   })
 
   test('merges background lightweight-mode deltas and prunes beyond memory cap', () => {
-    mergeBackgroundDomainTraffic([
-      {
-        date: '2026-12-19',
-        domain: 'bg.example.com',
-        isIp: false,
-        upload: 400,
-        download: 900,
-        proxyUpload: 400,
-        proxyDownload: 900,
-        directUpload: 0,
-        directDownload: 0,
-        connections: 2,
-        lastRoute: 'proxy',
-        lastProxy: 'HK-01',
-        lastSeen: Date.now(),
-      },
-    ])
+    mergeBackgroundDomainTraffic({
+      deltas: [
+        {
+          date: '2026-12-19',
+          domain: 'bg.example.com',
+          isIp: false,
+          upload: 400,
+          download: 900,
+          proxyUpload: 400,
+          proxyDownload: 900,
+          directUpload: 0,
+          directDownload: 0,
+          connections: 2,
+          lastRoute: 'proxy',
+          lastProxy: 'HK-01',
+          lastSeen: Date.now(),
+        },
+      ],
+      activeBaselines: [],
+    })
     const afterBg = getDomainTrafficSnapshot()
     expect(afterBg.entries[0]).toMatchObject({
       domain: 'bg.example.com',
@@ -549,5 +552,106 @@ describe('domain-traffic', () => {
       download: 900,
       connections: 1,
     })
+  })
+
+  test('does not double count daily bytes when a handed-off IP connection resolves SNI', () => {
+    const ts = new Date(2026, 11, 20, 14, 0, 0).getTime()
+    const dayKey = formatLocalDateKey(ts)
+
+    mergeBackgroundDomainTraffic({
+      deltas: [
+        {
+          date: dayKey,
+          domain: '142.251.156.2',
+          isIp: true,
+          upload: 1000,
+          download: 4000,
+          proxyUpload: 1000,
+          proxyDownload: 4000,
+          directUpload: 0,
+          directDownload: 0,
+          connections: 1,
+          lastRoute: 'proxy',
+          lastProxy: 'US-01',
+          lastSeen: ts,
+        },
+      ],
+      activeBaselines: [
+        {
+          id: 'handoff-ip-1',
+          domain: '142.251.156.2',
+          isDirect: false,
+          upload: 1000,
+          download: 4000,
+          dayKey,
+          dayUpload: 1000,
+          dayDownload: 4000,
+        },
+      ],
+    })
+
+    // Immediately after handoff, SNI resolves with +200/+500 new bytes.
+    ingestConnectionsSnapshot(
+      [
+        makeConn('handoff-ip-1', {
+          upload: 1200,
+          download: 4500,
+          metadata: {
+            host: '',
+            sniffHost: 'api.example.org',
+            destinationIP: '142.251.156.2',
+          },
+        }),
+      ],
+      ts + 1000,
+    )
+
+    const snap = getDomainTrafficSnapshot()
+    const todayView = selectDomainTrafficByRange(snap, 'today', dayKey)
+    expect(todayView.totalProxyUpload).toBe(1200)
+    expect(todayView.totalProxyDownload).toBe(4500)
+    expect(snap.totalProxyUpload).toBe(1200)
+    expect(snap.totalProxyDownload).toBe(4500)
+  })
+
+  test('does not resurrect cleared bytes in All when SNI resolves after reset', () => {
+    const ts1 = new Date(2026, 11, 20, 15, 0, 0).getTime()
+    const ts2 = ts1 + 1000
+    const dayKey = formatLocalDateKey(ts1)
+
+    ingestConnectionsSnapshot(
+      [
+        makeConn('reset-sni-1', {
+          upload: 1000,
+          download: 4000,
+          metadata: { host: '', sniffHost: '', destinationIP: '142.251.156.8' },
+        }),
+      ],
+      ts1,
+    )
+    resetDomainTraffic()
+
+    // Subsequent SNI resolution must only record the post-reset delta (+200/+500).
+    ingestConnectionsSnapshot(
+      [
+        makeConn('reset-sni-1', {
+          upload: 1200,
+          download: 4500,
+          metadata: {
+            host: '',
+            sniffHost: 'post-reset.example.org',
+            destinationIP: '142.251.156.8',
+          },
+        }),
+      ],
+      ts2,
+    )
+
+    const snap = getDomainTrafficSnapshot()
+    const todayView = selectDomainTrafficByRange(snap, 'today', dayKey)
+    expect(snap.totalProxyUpload).toBe(200)
+    expect(snap.totalProxyDownload).toBe(500)
+    expect(todayView.totalProxyUpload).toBe(200)
+    expect(todayView.totalProxyDownload).toBe(500)
   })
 })
