@@ -12,11 +12,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::mem::DropGuard;
 use std::path::PathBuf;
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri_plugin_mihomo::models::ProxyType;
-use tokio::sync::{Mutex as AsyncMutex, watch};
+use tokio::sync::{Mutex as AsyncMutex, Semaphore, watch};
 
 pub const DEFAULT_FAILOVER_THRESHOLD_MS: u32 = 400;
 const MIN_FAILOVER_THRESHOLD_MS: u32 = 100;
@@ -27,13 +27,17 @@ const MIN_FAILOVER_INTERVAL_SECS: u64 = 15;
 const MAX_FAILOVER_INTERVAL_SECS: u64 = 600;
 
 const DEFAULT_DELAY_TEST_URL: &str = "https://www.gstatic.com/generate_204";
-const DEFAULT_DELAY_TIMEOUT_MS: u32 = 3_000;
+const DEFAULT_DELAY_TIMEOUT_MS: u32 = 4_500;
 const MIN_DELAY_TIMEOUT_MS: u32 = 1_000;
 const MAX_DELAY_TIMEOUT_MS: u32 = 10_000;
 
 const MIN_IMPROVEMENT_MS: u32 = 80;
 const HIGH_LATENCY_COOLDOWN_MS: u64 = 60_000;
 const INITIAL_PROBE_DELAY: Duration = Duration::from_secs(3);
+const CONFIRM_RETRY_DELAY: Duration = Duration::from_millis(1_500);
+const TIEBREAKER_RETRY_DELAY: Duration = Duration::from_millis(250);
+const POOL_SCAN_CONCURRENCY: usize = 10;
+const PROBE_HARD_TIMEOUT_BUFFER_MS: u64 = 1_500;
 const MAX_LOG_ENTRIES: usize = 100;
 const LOG_FILE_NAME: &str = "failover_switch_log.json";
 
@@ -485,7 +489,7 @@ async fn probe_single_round(node: &str, test_url: &str, timeout_ms: u32) -> u32 
     if handle::Handle::global().is_exiting() {
         return 0;
     }
-    let hard_timeout = Duration::from_millis(u64::from(timeout_ms).saturating_add(600));
+    let hard_timeout = Duration::from_millis(u64::from(timeout_ms).saturating_add(PROBE_HARD_TIMEOUT_BUFFER_MS));
     match tokio::time::timeout(
         hard_timeout,
         handle::Handle::mihomo().delay_proxy_by_name(node, test_url, timeout_ms),
@@ -503,7 +507,19 @@ async fn probe_two_rounds(node: &str, test_url: &str, timeout_ms: u32) -> u32 {
         return 0;
     }
     let second = probe_single_round(node, test_url, timeout_ms).await;
-    aggregate_delay_samples(first, second, timeout_ms)
+    if second > 0 && second < timeout_ms {
+        return aggregate_delay_samples(first, second, timeout_ms);
+    }
+
+    // Round 1 succeeded while round 2 hit a transient blip: wait briefly and confirm once
+    // before marking the node timed out (2-of-3 confirmation).
+    tokio::select! {
+        biased;
+        () = handle::Handle::global().wait_for_exit() => return 0,
+        () = tokio::time::sleep(TIEBREAKER_RETRY_DELAY) => {}
+    }
+    let third = probe_single_round(node, test_url, timeout_ms).await;
+    aggregate_delay_samples(first, third, timeout_ms)
 }
 
 async fn close_connections_for_node(stale_node: &str) {
@@ -649,7 +665,13 @@ async fn run_check_cycle(cfg: &WatchdogConfig, force_manual: bool) -> Result<()>
                 return Ok(());
             }
 
-            // Confirm instability with a second probe so a single transient blip never causes churn.
+            // Wait briefly before confirming instability so a 1–2s transient blip never causes churn.
+            tokio::select! {
+                biased;
+                () = handle::Handle::global().wait_for_exit() => return Ok(()),
+                () = tokio::time::sleep(CONFIRM_RETRY_DELAY) => {}
+            }
+
             let second = probe_single_round(&current_node, &cfg.test_url, cfg.timeout_ms).await;
             let confirmed = if first == 0 {
                 if second > 0 && second <= cfg.threshold_ms {
@@ -724,11 +746,16 @@ async fn run_check_cycle(cfg: &WatchdogConfig, force_manual: bool) -> Result<()>
     };
     nodes_to_probe.shrink_to_fit();
 
+    let scan_semaphore = Arc::new(Semaphore::new(POOL_SCAN_CONCURRENCY));
     let probe_results: Vec<(String, u32)> = futures::future::join_all(nodes_to_probe.iter().map(|name| {
         let node_name = name.clone();
         let test_url = cfg.test_url.clone();
         let timeout_ms = cfg.timeout_ms;
+        let semaphore = Arc::clone(&scan_semaphore);
         async move {
+            let Ok(_permit) = semaphore.acquire_owned().await else {
+                return (node_name, 0);
+            };
             let delay = probe_two_rounds(&node_name, &test_url, timeout_ms).await;
             (node_name, delay)
         }
@@ -855,8 +882,8 @@ async fn run_check_cycle(cfg: &WatchdogConfig, force_manual: bool) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::{
-        aggregate_delay_samples, effective_interval_secs, effective_threshold_ms, normalize_pool_nodes,
-        select_best_failover_candidate,
+        DEFAULT_DELAY_TIMEOUT_MS, aggregate_delay_samples, effective_interval_secs, effective_threshold_ms,
+        effective_timeout_ms, normalize_pool_nodes, select_best_failover_candidate,
     };
 
     #[test]
@@ -943,5 +970,9 @@ mod tests {
         assert_eq!(effective_interval_secs(None), 30);
         assert_eq!(effective_interval_secs(Some(1)), 15);
         assert_eq!(effective_interval_secs(Some(9_999)), 600);
+        assert_eq!(effective_timeout_ms(None), DEFAULT_DELAY_TIMEOUT_MS);
+        assert_eq!(DEFAULT_DELAY_TIMEOUT_MS, 4_500);
+        assert_eq!(effective_timeout_ms(Some(500)), 1_000);
+        assert_eq!(effective_timeout_ms(Some(20_000)), 10_000);
     }
 }

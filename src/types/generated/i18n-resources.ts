@@ -210,6 +210,7 @@ export interface TranslationResources {
           removedNotice: string
           resyncEngine: string
           resyncSuccess: string
+          retestCurrentNodeTooltip: string
           searchPlaceholder: string
           statusChecking: string
           statusDegraded: string

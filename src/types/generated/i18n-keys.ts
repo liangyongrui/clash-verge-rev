@@ -153,6 +153,7 @@ export const translationKeys = [
   'home.components.appProxyHome.bypassRemovedNotice',
   'home.components.appProxyHome.bypassInvalidNotice',
   'home.components.appProxyHome.testDelay',
+  'home.components.appProxyHome.retestCurrentNodeTooltip',
   'home.components.appProxyHome.nodeFilterPlaceholder',
   'home.components.appProxyHome.nodeSortDelay',
   'home.components.appProxyHome.nodeSortDelayTooltip',

@@ -32,8 +32,10 @@ export interface DelayUpdate {
 }
 
 const CACHE_TTL = 30 * 60 * 1000
-const DEFAULT_BATCH_CONCURRENCY = 32
+const DEFAULT_BATCH_CONCURRENCY = 16
 const BATCH_PROGRESS_NOTIFY_MS = 350
+const IPC_TIMEOUT_BUFFER_MS = 1500
+const TIEBREAKER_RETRY_DELAY_MS = 250
 
 class DelayManager {
   private cache = new Map<string, DelayUpdate>()
@@ -294,7 +296,10 @@ class DelayManager {
     }
 
     if (details?.history && details.history.length > 0) {
-      return details.history[details.history.length - 1].delay || 1e6
+      const lastDelay = details.history[details.history.length - 1].delay
+      return typeof lastDelay === 'number' && Number.isFinite(lastDelay)
+        ? lastDelay
+        : -1
     }
     return -1
   }
@@ -345,13 +350,14 @@ class DelayManager {
       const url = this.getUrl(group)
       debugLog(`[DelayManager] 调用API测试延迟，代理: ${name}, URL: ${url}`)
 
+      const raceTimeout = timeout + IPC_TIMEOUT_BUFFER_MS
       const attempt = async (): Promise<ProxyDelay> => {
         let timer: ReturnType<typeof setTimeout> | undefined
         try {
           return await Promise.race([
             this.unifiedDelayCheck(apiName, url, timeout, providerName),
             new Promise<ProxyDelay>((resolve) => {
-              timer = setTimeout(() => resolve({ delay: 0 }), timeout)
+              timer = setTimeout(() => resolve({ delay: 0 }), raceTimeout)
             }),
           ])
         } finally {
@@ -364,10 +370,19 @@ class DelayManager {
       const first = await attempt()
       let delay = first.delay
       // Fail fast on dead/timed-out nodes without retrying; run a second probe on live nodes
-      // to filter jitter and expose intermittent packet loss.
+      // to filter jitter. If round 2 hits a single transient blip while round 1 succeeded,
+      // confirm once more (2-of-3) before marking the node timed out.
       if (classifyDelay(first.delay, timeout) === 'measured') {
         const second = await attempt()
-        delay = aggregateDelaySamples(first.delay, second.delay, timeout)
+        if (classifyDelay(second.delay, timeout) === 'measured') {
+          delay = aggregateDelaySamples(first.delay, second.delay, timeout)
+        } else {
+          await new Promise<void>((resolve) =>
+            setTimeout(resolve, TIEBREAKER_RETRY_DELAY_MS),
+          )
+          const third = await attempt()
+          delay = aggregateDelaySamples(first.delay, third.delay, timeout)
+        }
       }
 
       const elapsed = Date.now() - startTime

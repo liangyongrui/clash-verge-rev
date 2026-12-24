@@ -385,9 +385,56 @@ fn resolve_app_proxy_target(config: &Mapping, requested: Option<&str>) -> std::s
     "DIRECT".to_owned()
 }
 
+const OVERSEAS_PUBLIC_DNS_HOSTS: &[&str] = &[
+    "1.1.1.1",
+    "1.0.0.1",
+    "8.8.8.8",
+    "8.8.4.4",
+    "9.9.9.9",
+    "149.112.112.112",
+    "208.67.222.222",
+    "208.67.220.220",
+    "cloudflare-dns.com",
+    "one.one.one.one",
+    "dns.google",
+    "dns.google.com",
+    "dns.quad9.net",
+    "dns.opendns.com",
+    "doh.opendns.com",
+    "2606:4700:4700::1111",
+    "2606:4700:4700::1001",
+    "2001:4860:4860::8888",
+    "2001:4860:4860::8844",
+];
+
+fn extract_dns_host(entry: &str) -> &str {
+    let without_fragment = entry.trim().split('#').next().unwrap_or("");
+    let without_scheme = without_fragment
+        .split_once("://")
+        .map_or(without_fragment, |(_, rest)| rest);
+    let authority = without_scheme.split(['/', '?']).next().unwrap_or("");
+    if let Some(rest) = authority.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else if authority.matches(':').count() == 1 {
+        authority.split(':').next().unwrap_or("")
+    } else {
+        authority
+    }
+}
+
+fn is_overseas_public_dns(entry: &str) -> bool {
+    let host = extract_dns_host(entry).trim_end_matches('.');
+    OVERSEAS_PUBLIC_DNS_HOSTS
+        .iter()
+        .any(|known| host.eq_ignore_ascii_case(known))
+}
+
 fn is_direct_dns_server(entry: &str) -> bool {
     let trimmed = entry.trim();
     if trimmed.is_empty() {
+        return false;
+    }
+    if is_overseas_public_dns(trimmed) {
         return false;
     }
     let Some((_, fragment)) = trimmed.split_once('#') else {
@@ -398,6 +445,11 @@ fn is_direct_dns_server(entry: &str) -> bool {
         .map(str::trim)
         .filter(|part| !part.is_empty() && !part.contains('='))
         .all(|proxy_ref| proxy_ref.eq_ignore_ascii_case("DIRECT"))
+}
+
+fn is_broad_geosite_policy_key(key: &Value) -> bool {
+    key.as_str()
+        .is_some_and(|s| s.trim().to_ascii_lowercase().starts_with("geosite:"))
 }
 
 fn filter_direct_dns_servers(value: Option<&Value>) -> Vec<Value> {
@@ -534,6 +586,11 @@ fn apply_app_proxy_config(
         if let Some(Value::Mapping(policy)) = existing_nameserver_policy {
             let mut proxy_policy = Mapping::new();
             for (domain, upstream) in policy {
+                // Skip broad `geosite:*` web-traffic policies so they never override
+                // fast domestic `proxy-server-nameserver` resolution for proxy node domains.
+                if is_broad_geosite_policy_key(&domain) {
+                    continue;
+                }
                 if let Some(direct_upstream) = filter_direct_policy_value(&upstream) {
                     proxy_policy.insert(domain, direct_upstream);
                 }
@@ -1191,5 +1248,76 @@ proxy-groups:
             .filter_map(Value::as_str)
             .collect();
         assert_eq!(rules.last().copied(), Some("MATCH,50%倍率"));
+    }
+
+    #[test]
+    fn app_proxy_strips_overseas_public_dns_and_geosite_from_direct_and_proxy_bootstrap() {
+        let config_str = r#"
+dns:
+  enable: true
+  default-nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+  nameserver:
+    - https://1.1.1.1/dns-query
+    - https://dns.google/dns-query
+    - https://doh.pub/dns-query
+  nameserver-policy:
+    geosite:cn,private:
+      - https://doh.pub/dns-query
+      - https://dns.alidns.com/dns-query
+    geosite:geolocation-!cn:
+      - https://1.1.1.1/dns-query
+      - https://dns.google/dns-query
+    "+.custom-entry.example": "114.114.114.114"
+  proxy-server-nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+proxy-groups:
+  - name: "ProxyGroup"
+    type: select
+    proxies:
+      - "DIRECT"
+"#;
+
+        let config: serde_yaml_ng::Mapping =
+            serde_yaml_ng::from_str(config_str).expect("Failed to parse test yaml");
+        let out = apply_app_proxy_config(config, Some("ProxyGroup"), true, &[], false);
+
+        let dns = out.get("dns").and_then(Value::as_mapping).expect("dns mapping");
+        let proxy_ns: Vec<&str> = dns
+            .get("proxy-server-nameserver")
+            .and_then(Value::as_sequence)
+            .expect("proxy-server-nameserver sequence")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(proxy_ns, vec!["223.5.5.5", "119.29.29.29"]);
+
+        let proxy_policy = dns
+            .get("proxy-server-nameserver-policy")
+            .and_then(Value::as_mapping)
+            .expect("proxy-server-nameserver-policy mapping");
+        assert!(!proxy_policy.contains_key("geosite:geolocation-!cn"));
+        assert!(!proxy_policy.contains_key("geosite:cn,private"));
+        assert_eq!(
+            proxy_policy
+                .get("+.custom-entry.example")
+                .and_then(Value::as_str),
+            Some("114.114.114.114")
+        );
+
+        let app_policy = dns
+            .get("nameserver-policy")
+            .and_then(Value::as_mapping)
+            .expect("nameserver-policy mapping");
+        let cn_ns: Vec<&str> = app_policy
+            .get("geosite:cn")
+            .and_then(Value::as_sequence)
+            .expect("geosite:cn sequence")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(cn_ns, vec!["https://doh.pub/dns-query"]);
     }
 }

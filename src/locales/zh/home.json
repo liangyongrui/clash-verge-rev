@@ -64,6 +64,7 @@
       "bypassRemovedNotice": "已移除直连规则 {{name}}",
       "bypassInvalidNotice": "请输入有效的域名、IP 或 CIDR 网段（例如 corp.example.com）",
       "testDelay": "测试当前组节点延迟",
+      "retestCurrentNodeTooltip": "点击重测当前节点延迟",
       "nodeFilterPlaceholder": "关键词过滤节点（空格分隔多词）",
       "nodeSortDelay": "按延迟",
       "nodeSortDelayTooltip": "开启按延迟升序排序（最快节点置顶）",

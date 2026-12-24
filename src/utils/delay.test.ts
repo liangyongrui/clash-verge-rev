@@ -50,9 +50,9 @@ describe('delay semantics', () => {
     }
   })
 
-  test('uses fast HTTPS Google 204 endpoint and 3s default timeout', () => {
+  test('uses fast HTTPS Google 204 endpoint and 4.5s default timeout', () => {
     expect(DEFAULT_DELAY_TEST_URL).toBe('https://www.gstatic.com/generate_204')
-    expect(DEFAULT_DELAY_TIMEOUT).toBe(3000)
+    expect(DEFAULT_DELAY_TIMEOUT).toBe(4500)
   })
 
   test('aggregates two delay samples to dampen warmup jitter and expose spikes or loss', () => {

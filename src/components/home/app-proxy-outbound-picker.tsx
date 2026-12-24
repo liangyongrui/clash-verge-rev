@@ -277,6 +277,43 @@ export const AppProxyOutboundPicker = ({
     [filteredGroupNodes, poolSet],
   )
 
+  const syncBackendDelaysToCache = useCallback(
+    (status: NodeFailoverStatus, forceOverwrite: boolean) => {
+      const groupName = status.targetGroup
+      if (!groupName) return
+      const checkedAt = status.lastCheckAt ?? Date.now()
+      let updated = false
+
+      const applySample = (nodeName: string, delay: number) => {
+        const existing = delayManager.getDelayUpdate(nodeName, groupName)
+        if (!forceOverwrite && existing && existing.updatedAt >= checkedAt) {
+          return
+        }
+        delayManager.setDelay(nodeName, groupName, delay)
+        updated = true
+      }
+
+      if (forceOverwrite && status.lastScanDelays) {
+        for (const [nodeName, delay] of Object.entries(status.lastScanDelays)) {
+          if (typeof delay === 'number') {
+            applySample(nodeName, delay)
+          }
+        }
+      }
+      if (
+        status.currentNode &&
+        typeof status.currentDelay === 'number' &&
+        status.currentDelay > 0
+      ) {
+        applySample(status.currentNode, status.currentDelay)
+      }
+      if (updated) {
+        delayManager.notifyGroup(groupName)
+      }
+    },
+    [],
+  )
+
   const refreshFailoverStatus = useCallback(async () => {
     const reqId = ++failoverReqIdRef.current
     setLoadingFailover(true)
@@ -284,6 +321,7 @@ export const AppProxyOutboundPicker = ({
       const next = await getNodeFailoverStatus()
       if (mountedRef.current && reqId === failoverReqIdRef.current) {
         setFailoverStatus(next)
+        syncBackendDelaysToCache(next, false)
       }
     } catch {
       // Ignore transient status fetch failures.
@@ -292,7 +330,7 @@ export const AppProxyOutboundPicker = ({
         setLoadingFailover(false)
       }
     }
-  }, [])
+  }, [syncBackendDelaysToCache])
 
   useEffect(() => {
     void refreshFailoverStatus()
@@ -374,6 +412,26 @@ export const AppProxyOutboundPicker = ({
     }
   })
 
+  const probeSingleMember = useCallback(
+    async (member: InteractableProxyMember, groupName: string) => {
+      const testUrl =
+        effectiveGroup?.testUrl?.trim() || defaultLatencyTest?.trim() || ''
+      delayManager.setUrl(groupName, testUrl)
+      try {
+        await delayManager.checkDelay(member, groupName, latencyTimeout)
+      } catch {
+        // Ignore transient probe failures on background recheck.
+      }
+    },
+    [defaultLatencyTest, effectiveGroup?.testUrl, latencyTimeout],
+  )
+
+  const handleTestCurrentNode = useLockFn(async () => {
+    if (!effectiveGroup || !currentResolvedMember) return
+    if (!isInteractableMember(currentResolvedMember)) return
+    await probeSingleMember(currentResolvedMember, effectiveGroup.name)
+  })
+
   const handleSelectNode = useCallback(
     (nextNode: string) => {
       if (!effectiveGroup || !nextNode || !isSelectableGroup) return
@@ -382,8 +440,25 @@ export const AppProxyOutboundPicker = ({
         nextNode,
         effectiveGroup.fixed ?? undefined,
       )
+      // Re-probe the newly selected concrete node so stale timeout badges clear immediately.
+      const idx = groupNodes.findIndex(
+        (item) => item.name === nextNode && !item.isGroup,
+      )
+      if (idx >= 0) {
+        const member = groupMembers[idx]
+        if (member) {
+          void probeSingleMember(member, effectiveGroup.name)
+        }
+      }
     },
-    [effectiveGroup, isSelectableGroup, onNodeSelect],
+    [
+      effectiveGroup,
+      groupMembers,
+      groupNodes,
+      isSelectableGroup,
+      onNodeSelect,
+      probeSingleMember,
+    ],
   )
 
   const handleTogglePoolNode = useCallback(
@@ -471,16 +546,7 @@ export const AppProxyOutboundPicker = ({
         failoverReqIdRef.current += 1
         setFailoverStatus(nextStatus)
       }
-      if (effectiveGroup && nextStatus.lastScanDelays) {
-        for (const [nodeName, delay] of Object.entries(
-          nextStatus.lastScanDelays,
-        )) {
-          if (typeof delay === 'number') {
-            delayManager.setDelay(nodeName, effectiveGroup.name, delay)
-          }
-        }
-        delayManager.notifyGroup(effectiveGroup.name)
-      }
+      syncBackendDelaysToCache(nextStatus, true)
       if (
         nextStatus.currentNode &&
         nextStatus.currentNode !== prevNode &&
@@ -764,26 +830,44 @@ export const AppProxyOutboundPicker = ({
                 currentDelayState === 'timeout' ||
                 currentDelayState === 'error' ||
                 currentDelayState === 'testing') && (
-                <Chip
-                  size="small"
-                  label={
-                    currentDelayState === 'measured'
-                      ? `${currentNode.delay} ms`
-                      : currentDelayState === 'testing'
-                        ? '...'
-                        : currentDelayState === 'timeout'
-                          ? t('home.components.appProxyHome.nodeDelayTimeout')
-                          : t('home.components.appProxyHome.nodeDelayError')
-                  }
-                  sx={{
-                    height: 20,
-                    fontSize: 11,
-                    fontFamily: 'monospace',
-                    bgcolor: currentDelayChipBg,
-                    color: currentDelayChipColor,
-                    fontWeight: 500,
-                  }}
-                />
+                <Tooltip
+                  open={isOpen ? false : undefined}
+                  placement="top"
+                  disableInteractive
+                  title={t(
+                    'home.components.appProxyHome.retestCurrentNodeTooltip',
+                  )}
+                >
+                  <Chip
+                    size="small"
+                    clickable={currentDelayState !== 'testing'}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      if (currentDelayState !== 'testing') {
+                        void handleTestCurrentNode()
+                      }
+                    }}
+                    label={
+                      currentDelayState === 'measured'
+                        ? `${currentNode.delay} ms`
+                        : currentDelayState === 'testing'
+                          ? '...'
+                          : currentDelayState === 'timeout'
+                            ? t('home.components.appProxyHome.nodeDelayTimeout')
+                            : t('home.components.appProxyHome.nodeDelayError')
+                    }
+                    sx={{
+                      height: 20,
+                      fontSize: 11,
+                      fontFamily: 'monospace',
+                      bgcolor: currentDelayChipBg,
+                      color: currentDelayChipColor,
+                      fontWeight: 500,
+                      cursor:
+                        currentDelayState === 'testing' ? 'default' : 'pointer',
+                    }}
+                  />
+                </Tooltip>
               )}
             {isSelectableGroup && (
               <KeyboardArrowDownRounded

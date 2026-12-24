@@ -2,7 +2,7 @@
 
 export const DEFAULT_DELAY_TEST_URL = 'https://www.gstatic.com/generate_204'
 
-export const DEFAULT_DELAY_TIMEOUT = 3000
+export const DEFAULT_DELAY_TIMEOUT = 4500
 
 const TESTING = -2
 

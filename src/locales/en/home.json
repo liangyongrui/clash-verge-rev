@@ -64,6 +64,7 @@
       "bypassRemovedNotice": "Removed direct bypass {{name}}",
       "bypassInvalidNotice": "Enter a valid domain, IP, or CIDR range (e.g. corp.example.com)",
       "testDelay": "Test node latency",
+      "retestCurrentNodeTooltip": "Click to re-test current node latency",
       "nodeFilterPlaceholder": "Filter nodes by keyword (space for multiple)",
       "nodeSortDelay": "Delay",
       "nodeSortDelayTooltip": "Sort by latency ascending (fastest first)",

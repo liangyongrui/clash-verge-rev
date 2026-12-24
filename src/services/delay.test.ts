@@ -64,23 +64,56 @@ describe('DelayManager fast 2-round sampling', () => {
     expect(update.delay).toBe(0)
   })
 
-  test('marks flaky nodes as timeout when round 1 succeeds but round 2 times out', async () => {
+  test('confirms transient round-2 timeout with a tie-breaker before marking flaky nodes timed out', async () => {
     const spy = vi
       .spyOn(delayManager, 'unifiedDelayCheck')
       .mockResolvedValueOnce({ delay: 150 })
+      .mockResolvedValueOnce({ delay: 0 })
       .mockResolvedValueOnce({ delay: 0 })
 
     const update = await delayManager.checkDelay(
       makeMember('flaky-node'),
       'flaky-group',
-      3000,
+      4500,
     )
 
-    expect(spy).toHaveBeenCalledTimes(2)
+    expect(spy).toHaveBeenCalledTimes(3)
     expect(update.delay).toBe(0)
   })
 
-  test('runs batches at >10 concurrency without artificial 500ms floor and notifies progressively', async () => {
+  test('rescues healthy nodes when round 2 hits a one-off blip and round 3 succeeds', async () => {
+    const spy = vi
+      .spyOn(delayManager, 'unifiedDelayCheck')
+      .mockResolvedValueOnce({ delay: 150 })
+      .mockResolvedValueOnce({ delay: 0 })
+      .mockResolvedValueOnce({ delay: 190 })
+
+    const update = await delayManager.checkDelay(
+      makeMember('transient-blip-node'),
+      'blip-group',
+      4500,
+    )
+
+    expect(spy).toHaveBeenCalledTimes(3)
+    expect(update.delay).toBe(190)
+  })
+
+  test('preserves history delay 0 as timeout instead of mapping it to error 1e6', () => {
+    const member = {
+      kind: 'node',
+      ref: { kind: 'node', name: 'history-zero-node', recordId: 'hz' },
+      node: {
+        name: 'history-zero-node',
+        type: 'Vless',
+        history: [{ delay: 0 }],
+        source: { kind: 'inline' },
+      },
+    } as unknown as InteractableProxyMember
+
+    expect(delayManager.getDelayFix(member, 'history-zero-group')).toBe(0)
+  })
+
+  test('runs batches at capped concurrency (16) without artificial 500ms floor and notifies progressively', async () => {
     let active = 0
     let maxActive = 0
     const releases: (() => void)[] = []
@@ -104,22 +137,23 @@ describe('DelayManager fast 2-round sampling', () => {
     const notifications = vi.fn()
     const unsubscribe = delayManager.addGroupListener(group, notifications)
 
-    const batchPromise = delayManager.checkListDelay(members, group, 3000)
-    // Wait a tick for all workers to dispatch round 1.
+    const batchPromise = delayManager.checkListDelay(members, group, 4500)
+    // Wait a tick for workers to dispatch round 1 up to concurrency cap (16).
     await Promise.resolve()
-    expect(maxActive).toBe(20)
+    expect(maxActive).toBe(16)
 
-    // Release round 1 for all 20 nodes, then wait a microtask and release round 2.
-    while (releases.length > 0) {
-      releases.shift()?.()
-    }
-    await new Promise((resolve) => setTimeout(resolve, 10))
-    while (releases.length > 0) {
-      releases.shift()?.()
-    }
-
+    // Drain all pending probes across both rounds until batch resolves.
+    let finished = false
+    void batchPromise.finally(() => {
+      finished = true
+    })
     const start = Date.now()
-    await batchPromise
+    while (!finished) {
+      while (releases.length > 0) {
+        releases.shift()?.()
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
     const elapsed = Date.now() - start
     // Wait one frame/microtask for scheduled group flush.
     await new Promise((resolve) => setTimeout(resolve, 25))
