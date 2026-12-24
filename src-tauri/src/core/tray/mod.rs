@@ -755,6 +755,78 @@ fn build_tray_menu(
         &profile_menu_items_refs,
     )?;
 
+    #[cfg(target_os = "macos")]
+    let country_exit_menu: Option<Submenu<Wry>> = proxy_nodes_data.as_ref().and_then(|nodes_data| {
+        let mut ordered_names: Vec<(String, usize)> = proxy_group_order_map
+            .as_ref()
+            .map(|m| m.iter().map(|(k, v)| (k.clone(), *v)).collect())
+            .unwrap_or_default();
+        ordered_names.sort_by_key(|(_, idx)| *idx);
+        let ordered_group_names: Vec<String> = ordered_names.into_iter().map(|(name, _)| name).collect();
+        let is_zh = verge_settings
+            .language
+            .as_deref()
+            .is_none_or(|lang| lang.to_ascii_lowercase().starts_with("zh"));
+        let tray_clash_mode = if options.app_proxy_enabled {
+            "rule"
+        } else {
+            current_proxy_mode
+        };
+        let country_items = crate::core::node_failover::list_tray_country_items(
+            nodes_data,
+            verge_settings,
+            tray_clash_mode,
+            &ordered_group_names,
+            is_zh,
+        );
+        if country_items.is_empty() {
+            return None;
+        }
+        let is_country_mode = crate::core::node_failover::FailoverMode::parse(
+            verge_settings.app_proxy_failover_mode.as_deref(),
+        ) == crate::core::node_failover::FailoverMode::Country;
+        let selected_country = verge_settings
+            .app_proxy_failover_country
+            .as_deref()
+            .and_then(crate::core::node_failover::normalize_country_code);
+        let check_items: Vec<CheckMenuItem<Wry>> = country_items
+            .iter()
+            .filter_map(|(code, label, count, best_delay)| {
+                let checked = is_country_mode && selected_country.as_deref() == Some(code.as_str());
+                let delay_suffix = best_delay
+                    .map(|ms| format!("  · {ms}ms"))
+                    .unwrap_or_default();
+                let text = format!("{label} ({count}){delay_suffix}");
+                CheckMenuItem::with_id(
+                    app_handle,
+                    format!("failover_country_{code}"),
+                    text,
+                    true,
+                    checked,
+                    None::<&str>,
+                )
+                .ok()
+            })
+            .collect();
+        if check_items.is_empty() {
+            return None;
+        }
+        let refs: Vec<&dyn IsMenuItem<Wry>> = check_items.iter().map(|i| i as &dyn IsMenuItem<Wry>).collect();
+        let menu_title = if is_country_mode
+            && let Some(ref code) = selected_country
+        {
+            format!(
+                "{} ({} {})",
+                texts.country_exit,
+                crate::core::node_failover::country_flag_emoji(code),
+                crate::core::node_failover::country_display_name(code, is_zh)
+            )
+        } else {
+            texts.country_exit.to_string()
+        };
+        Submenu::with_id_and_items(app_handle, MenuIds::COUNTRY_EXIT, menu_title, true, &refs).ok()
+    });
+
     let (proxies_menu, inline_proxy_items) = if include_proxy_groups {
         #[cfg(target_os = "macos")]
         let tray_proxy_mode = if options.app_proxy_enabled {
@@ -889,6 +961,9 @@ fn build_tray_menu(
         menu_items.push(app_proxy_item as &dyn IsMenuItem<Wry>);
         menu_items.push(tun_mode as &dyn IsMenuItem<Wry>);
         menu_items.extend_from_slice(&[separator, profiles]);
+        if let Some(ref country_menu) = country_exit_menu {
+            menu_items.push(country_menu as &dyn IsMenuItem<Wry>);
+        }
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -1086,6 +1161,15 @@ fn on_menu_event(_: &AppHandle, event: MenuEvent) {
                     None => return,
                 };
                 feat::toggle_proxy_profile(profile_index.into()).await;
+            }
+            id if id.starts_with("failover_country_") => {
+                let code = match id.strip_prefix("failover_country_") {
+                    Some(c) if !c.is_empty() => c.to_owned(),
+                    _ => return,
+                };
+                if let Err(err) = crate::core::node_failover::switch_failover_country(code, true).await {
+                    logging!(error, Type::Tray, "Failed to switch country from tray: {err:#}");
+                }
             }
             id if id.starts_with("proxy_") => {
                 let rest = match id.strip_prefix("proxy_") {

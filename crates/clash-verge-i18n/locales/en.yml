@@ -68,6 +68,7 @@ tray:
   systemProxy: System Proxy
   tunMode: TUN Mode
   appProxy: App Proxy (TUN-less)
+  countryExit: Country Exit
   closeAllConnections: Close All Connections
   lightweightMode: Lightweight Mode
   copyEnv: Copy Environment Variables

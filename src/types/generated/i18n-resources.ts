@@ -142,6 +142,11 @@ export interface TranslationResources {
           domainStatsRangeEmpty: string
           domainStatsTitle: string
           emptyHint: string
+          failoverCountryAlreadyOptimal: string
+          failoverCountryLess: string
+          failoverCountryMore: string
+          failoverCountrySelectHint: string
+          failoverCountrySwitched: string
           failoverLabel: string
           failoverLogClear: string
           failoverLogCleared: string
@@ -149,19 +154,28 @@ export interface TranslationResources {
           failoverLogMeta: string
           failoverLogsButton: string
           failoverLogTitle: string
+          failoverModeCountry: string
+          failoverModeManual: string
+          failoverNeedCountryNotice: string
           failoverNeedPoolNotice: string
           failoverPoolAddedNotice: string
           failoverPoolClearedCountNotice: string
           failoverPoolFilteredClearedNotice: string
+          failoverReasonCountrySwitch: string
           failoverReasonHighLatency: string
           failoverReasonManual: string
           failoverReasonNotInPool: string
+          failoverReasonPassiveFail: string
           failoverReasonTimeout: string
           failoverRecentSwitch: string
           failoverScanKept: string
           failoverScanNow: string
           failoverScanShort: string
           failoverScanSwitched: string
+          failoverStatusCountryEmpty: string
+          failoverStatusCountryMonitoring: string
+          failoverStatusCountryOff: string
+          failoverStatusCountryStandby: string
           failoverStatusEmpty: string
           failoverStatusMonitoring: string
           failoverStatusNeedNodes: string
@@ -173,11 +187,14 @@ export interface TranslationResources {
           failoverTooltip: string
           failoverTriggerAuto: string
           failoverTriggerManual: string
+          failoverTriggerTray: string
           failoverViewCheckedHint: string
           nodeAddTopToPool: string
           nodeCheckedSummary: string
           nodeClearPool: string
           nodeClearPoolTooltip: string
+          nodeCountryPoolChipTooltip: string
+          nodeCountryPoolFilter: string
           nodeDelayError: string
           nodeDelayTimeout: string
           nodeFilterClear: string
@@ -186,6 +203,8 @@ export interface TranslationResources {
           nodeFilterPlaceholder: string
           nodeFilterTotalCount: string
           nodeGroupBadge: string
+          nodeHotStandbyBadge: string
+          nodeHotStandbyTooltip: string
           nodeOnlyAvailable: string
           nodePoolChipTooltip: string
           nodePoolFilter: string

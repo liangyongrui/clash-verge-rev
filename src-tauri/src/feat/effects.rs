@@ -96,11 +96,13 @@ verge_registry! {
     enable_tun_mode => Tun;
     enable_app_proxy_mode => ([ClashConfig, AppProxy, TrayMenu, TrayTooltip, TrayIcon], AfterCommit [SyncFailoverWatchdog]);
     app_proxy_apps => [ClashConfig, AppProxy, TrayMenu, TrayTooltip, TrayIcon];
-    app_proxy_group => ([ClashConfig], AfterCommit [SyncFailoverWatchdog]);
+    app_proxy_group => ([ClashConfig, TrayMenu], AfterCommit [SyncFailoverWatchdog]);
     app_proxy_direct_cn => ([ClashConfig], AfterCommit [FlushAppProxyDns]);
     app_proxy_bypass_domains => ([ClashConfig, AppProxy], AfterCommit [CloseBypassedConnections]);
     app_proxy_preserve_profile_rules => [ClashConfig];
-    app_proxy_failover_enabled => (AfterCommit SyncFailoverWatchdog);
+    app_proxy_failover_enabled => ([TrayMenu], AfterCommit [SyncFailoverWatchdog]);
+    app_proxy_failover_mode => ([TrayMenu], AfterCommit [SyncFailoverWatchdog]);
+    app_proxy_failover_country => ([TrayMenu], AfterCommit [SyncFailoverWatchdog]);
     app_proxy_failover_nodes => (AfterCommit SyncFailoverWatchdog);
     app_proxy_failover_threshold_ms => (AfterCommit SyncFailoverWatchdog);
     app_proxy_failover_interval_secs => (AfterCommit SyncFailoverWatchdog);

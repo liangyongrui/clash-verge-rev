@@ -45,6 +45,14 @@ pub async fn trigger_node_failover_now() -> CmdResult<NodeFailoverStatus> {
 
 #[tauri::command]
 #[specta::specta]
+pub async fn switch_failover_country(country: String) -> CmdResult<NodeFailoverStatus> {
+    node_failover::switch_failover_country(country, false)
+        .await
+        .stringify_err()
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn clear_node_failover_logs() -> CmdResult<()> {
     node_failover::clear_logs();
     Ok(())

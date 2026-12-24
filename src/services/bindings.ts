@@ -198,6 +198,10 @@ export const commands = {
     __TAURI_INVOKE<NodeFailoverStatus_Serialize>('get_node_failover_status'),
   triggerNodeFailoverNow: () =>
     __TAURI_INVOKE<NodeFailoverStatus_Serialize>('trigger_node_failover_now'),
+  switchFailoverCountry: (country: string) =>
+    __TAURI_INVOKE<NodeFailoverStatus_Serialize>('switch_failover_country', {
+      country,
+    }),
   clearNodeFailoverLogs: () => __TAURI_INVOKE<null>('clear_node_failover_logs'),
 }
 
@@ -401,9 +405,9 @@ export type FailoverSwitchLogEntry = {
   /**  `0` indicates timeout/unreachable. */
   fromDelay: number
   toDelay: number
-  /**  `"timeout" | "high_latency" | "not_in_pool" | "manual"` */
+  /**  `"timeout" | "passive_fail" | "high_latency" | "country_switch" | "not_in_pool" | "manual"` */
   reason: string
-  /**  `"auto" | "manual"` */
+  /**  `"auto" | "manual" | "tray"` */
   trigger: string
   thresholdMs: number
   testedCount: number
@@ -508,6 +512,8 @@ export type IVerge_Deserialize = {
   app_proxy_bypass_domains?: string[] | null
   app_proxy_preserve_profile_rules?: boolean | null
   app_proxy_failover_enabled?: boolean | null
+  app_proxy_failover_mode?: string | null
+  app_proxy_failover_country?: string | null
   app_proxy_failover_nodes?: string[] | null
   app_proxy_failover_threshold_ms?: number | null
   app_proxy_failover_interval_secs?: number | null
@@ -609,6 +615,8 @@ export type IVerge_Serialize = {
   app_proxy_bypass_domains?: string[]
   app_proxy_preserve_profile_rules?: boolean
   app_proxy_failover_enabled?: boolean
+  app_proxy_failover_mode?: string
+  app_proxy_failover_country?: string
   app_proxy_failover_nodes?: string[]
   app_proxy_failover_threshold_ms?: number
   app_proxy_failover_interval_secs?: number
@@ -758,6 +766,8 @@ export type NodeFailoverStatus =
 
 export type NodeFailoverStatus_Deserialize = {
   enabled: boolean
+  mode: string
+  country?: string | null
   monitoring: boolean
   scanning: boolean
   targetGroup?: string | null
@@ -769,12 +779,15 @@ export type NodeFailoverStatus_Deserialize = {
   totalPoolCount: number
   thresholdMs: number
   intervalSecs: number
+  hotStandbyNodes: string[]
   logs: FailoverSwitchLogEntry[]
   lastScanDelays: { [key in string]: number }
 }
 
 export type NodeFailoverStatus_Serialize = {
   enabled: boolean
+  mode: string
+  country: string | null
   monitoring: boolean
   scanning: boolean
   targetGroup: string | null
@@ -786,6 +799,7 @@ export type NodeFailoverStatus_Serialize = {
   totalPoolCount: number
   thresholdMs: number
   intervalSecs: number
+  hotStandbyNodes: string[]
   logs: FailoverSwitchLogEntry[]
   lastScanDelays: { [key in string]: number }
 }

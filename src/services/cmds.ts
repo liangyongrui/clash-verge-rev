@@ -532,6 +532,10 @@ export async function triggerNodeFailoverNow() {
   return commands.triggerNodeFailoverNow()
 }
 
+export async function switchFailoverCountry(country: string) {
+  return commands.switchFailoverCountry(country)
+}
+
 export async function clearNodeFailoverLogs() {
   return commands.clearNodeFailoverLogs()
 }

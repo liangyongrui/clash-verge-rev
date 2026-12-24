@@ -68,6 +68,7 @@ tray:
   systemProxy: 系统代理
   tunMode: TUN 模式
   appProxy: 应用代理（无 TUN）
+  countryExit: 出口国家
   closeAllConnections: 关闭所有连接
   lightweightMode: 轻量模式
   copyEnv: 复制环境变量

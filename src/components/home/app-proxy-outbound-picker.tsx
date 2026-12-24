@@ -48,6 +48,7 @@ import {
   type NodeFailoverStatus,
   clearNodeFailoverLogs,
   getNodeFailoverStatus,
+  switchFailoverCountry,
   triggerNodeFailoverNow,
 } from '@/services/cmds'
 import delayManager from '@/services/delay'
@@ -69,6 +70,13 @@ import {
   pickTopAvailablePoolCandidates,
   removeNodesFromPool,
 } from '@/utils/node-filter-sort'
+import {
+  countryFlagEmoji,
+  detectNodeCountryCode,
+  getCountryDisplayName,
+  groupNodesByCountry,
+  normalizeCountryCode,
+} from '@/utils/node-region'
 
 import { NodeFailoverLogDialog } from './node-failover-log-dialog'
 
@@ -92,6 +100,7 @@ const QUICK_REGION_KEYWORDS = [
 ] as const
 
 const FAILOVER_THRESHOLD_OPTIONS = [300, 400, 600, 800] as const
+const DEFAULT_VISIBLE_COUNTRIES = 6
 
 interface AppProxyOutboundPickerProps {
   proxyView: ProxyViewV1 | undefined
@@ -105,6 +114,8 @@ interface AppProxyOutboundPickerProps {
   latencyTimeout: number
   defaultLatencyTest: string | undefined
   failoverEnabled: boolean
+  failoverMode: 'country' | 'manual'
+  failoverCountry: string
   failoverNodes: string[]
   failoverThresholdMs: number
   onGroupChange: (nextGroup: string) => Promise<void>
@@ -124,13 +135,16 @@ export const AppProxyOutboundPicker = ({
   latencyTimeout,
   defaultLatencyTest,
   failoverEnabled,
+  failoverMode,
+  failoverCountry,
   failoverNodes,
   failoverThresholdMs,
   onGroupChange,
   onNodeSelect,
   onPatchFailover,
 }: AppProxyOutboundPickerProps) => {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const isZh = i18n.language.toLowerCase().startsWith('zh')
   const theme = useTheme()
   const isDark = theme.palette.mode === 'dark'
 
@@ -147,6 +161,8 @@ export const AppProxyOutboundPicker = ({
     useState<NodeFailoverStatus | null>(null)
   const [loadingFailover, setLoadingFailover] = useState(false)
   const [scanningPool, setScanningPool] = useState(false)
+  const [switchingCountry, setSwitchingCountry] = useState<string | null>(null)
+  const [showAllCountries, setShowAllCountries] = useState(false)
   const [logDialogOpen, setLogDialogOpen] = useState(false)
   const nodeTriggerRef = useRef<HTMLDivElement | null>(null)
   const nodeSearchInputRef = useRef<HTMLInputElement | null>(null)
@@ -213,6 +229,12 @@ export const AppProxyOutboundPicker = ({
     return { groupNodes: items, groupMembers: members }
   }, [proxyView, effectiveGroup, groupDelaySignal])
 
+  const isCountryMode = failoverMode === 'country'
+  const normalizedCountry = useMemo(
+    () => normalizeCountryCode(failoverCountry) ?? '',
+    [failoverCountry],
+  )
+
   const poolSet = useMemo(() => new Set(failoverNodes), [failoverNodes])
 
   const validPoolInGroup = useMemo(
@@ -220,6 +242,57 @@ export const AppProxyOutboundPicker = ({
       groupNodes.filter((node) => !node.isGroup && poolSet.has(node.name)),
     [groupNodes, poolSet],
   )
+
+  const countryGroups = useMemo(
+    () => groupNodesByCountry(groupNodes, isZh, latencyTimeout),
+    [groupNodes, isZh, latencyTimeout],
+  )
+
+  const selectedCountryGroup = useMemo(
+    () =>
+      normalizedCountry
+        ? countryGroups.find((item) => item.code === normalizedCountry)
+        : undefined,
+    [countryGroups, normalizedCountry],
+  )
+
+  const visibleCountries = useMemo(() => {
+    if (showAllCountries || countryGroups.length <= DEFAULT_VISIBLE_COUNTRIES) {
+      return countryGroups
+    }
+    const top = countryGroups.slice(0, DEFAULT_VISIBLE_COUNTRIES)
+    if (
+      normalizedCountry &&
+      !top.some((item) => item.code === normalizedCountry)
+    ) {
+      const active = countryGroups.find(
+        (item) => item.code === normalizedCountry,
+      )
+      if (active) {
+        return [...top.slice(0, DEFAULT_VISIBLE_COUNTRIES - 1), active]
+      }
+    }
+    return top
+  }, [countryGroups, normalizedCountry, showAllCountries])
+
+  const hiddenCountryCount = Math.max(
+    0,
+    countryGroups.length - visibleCountries.length,
+  )
+
+  const hotStandbySet = useMemo(
+    () => new Set(failoverStatus?.hotStandbyNodes ?? []),
+    [failoverStatus?.hotStandbyNodes],
+  )
+
+  const activePoolSet = useMemo(() => {
+    if (!isCountryMode) return poolSet
+    return new Set(selectedCountryGroup?.nodes.map((node) => node.name) ?? [])
+  }, [isCountryMode, poolSet, selectedCountryGroup])
+
+  const validActivePoolCount = isCountryMode
+    ? (selectedCountryGroup?.count ?? 0)
+    : validPoolInGroup.length
 
   const quickRegions = useMemo(() => {
     const matched: string[] = []
@@ -244,7 +317,7 @@ export const AppProxyOutboundPicker = ({
         {
           onlyAvailable,
           poolOnly,
-          poolSet,
+          poolSet: activePoolSet,
         },
       ),
     [
@@ -254,7 +327,7 @@ export const AppProxyOutboundPicker = ({
       latencyTimeout,
       onlyAvailable,
       poolOnly,
-      poolSet,
+      activePoolSet,
     ],
   )
 
@@ -339,6 +412,8 @@ export const AppProxyOutboundPicker = ({
     effectiveGroup?.name,
     effectiveGroup?.now,
     failoverEnabled,
+    failoverMode,
+    failoverCountry,
     failoverNodes.length,
     failoverThresholdMs,
     proxyActive,
@@ -518,10 +593,111 @@ export const AppProxyOutboundPicker = ({
     )
   }, [failoverEnabled, failoverNodes.length, onPatchFailover, t])
 
+  const handleModeChange = useLockFn(
+    async (nextMode: 'country' | 'manual') => {
+      if (nextMode === failoverMode) return
+      setPoolOnly(false)
+      if (nextMode === 'country') {
+        let nextCountry = normalizedCountry
+        if (
+          !nextCountry ||
+          !countryGroups.some((item) => item.code === nextCountry)
+        ) {
+          const currentDetected = effectiveGroup?.now
+            ? detectNodeCountryCode(effectiveGroup.now)
+            : null
+          if (
+            currentDetected &&
+            countryGroups.some((item) => item.code === currentDetected)
+          ) {
+            nextCountry = currentDetected
+          } else {
+            nextCountry = countryGroups[0]?.code ?? ''
+          }
+        }
+        await onPatchFailover({
+          app_proxy_failover_mode: 'country',
+          ...(nextCountry ? { app_proxy_failover_country: nextCountry } : {}),
+        })
+      } else {
+        await onPatchFailover({ app_proxy_failover_mode: 'manual' })
+      }
+    },
+  )
+
+  const handleSelectCountry = useLockFn(async (code: string) => {
+    if (!code) return
+    const prevNode = effectiveGroup?.now ?? ''
+    setSwitchingCountry(code)
+    try {
+      const nextStatus = await switchFailoverCountry(code)
+      if (mountedRef.current) {
+        failoverReqIdRef.current += 1
+        setFailoverStatus(nextStatus)
+      }
+      syncBackendDelaysToCache(nextStatus, true)
+      const flag = countryFlagEmoji(code)
+      const country = getCountryDisplayName(code, isZh)
+      if (
+        nextStatus.currentNode &&
+        nextStatus.currentNode !== prevNode &&
+        typeof nextStatus.currentDelay === 'number' &&
+        nextStatus.currentDelay > 0
+      ) {
+        showNotice.success(
+          t('home.components.appProxyHome.failoverCountrySwitched', {
+            flag,
+            country,
+            node: nextStatus.currentNode,
+            delay: nextStatus.currentDelay,
+          }),
+        )
+      } else {
+        showNotice.info(
+          t('home.components.appProxyHome.failoverCountryAlreadyOptimal', {
+            flag,
+            country,
+          }),
+        )
+      }
+    } catch (err) {
+      showNotice.error(err)
+    } finally {
+      if (mountedRef.current) {
+        setSwitchingCountry(null)
+      }
+    }
+  })
+
   const handleToggleFailover = useLockFn(async (nextEnabled: boolean) => {
-    if (nextEnabled && validPoolInGroup.length === 0) {
-      showNotice.info('home.components.appProxyHome.failoverNeedPoolNotice')
-      return
+    if (nextEnabled) {
+      if (isCountryMode) {
+        if (!selectedCountryGroup) {
+          const currentDetected = effectiveGroup?.now
+            ? detectNodeCountryCode(effectiveGroup.now)
+            : null
+          const fallbackCode =
+            currentDetected &&
+            countryGroups.some((item) => item.code === currentDetected)
+              ? currentDetected
+              : (countryGroups[0]?.code ?? '')
+          if (!fallbackCode) {
+            showNotice.info(
+              'home.components.appProxyHome.failoverNeedCountryNotice',
+            )
+            return
+          }
+          await onPatchFailover({
+            app_proxy_failover_mode: 'country',
+            app_proxy_failover_country: fallbackCode,
+            app_proxy_failover_enabled: true,
+          })
+          return
+        }
+      } else if (validPoolInGroup.length === 0) {
+        showNotice.info('home.components.appProxyHome.failoverNeedPoolNotice')
+        return
+      }
     }
     await onPatchFailover({ app_proxy_failover_enabled: nextEnabled })
   })
@@ -534,8 +710,12 @@ export const AppProxyOutboundPicker = ({
   )
 
   const handleScanFailoverNow = useLockFn(async () => {
-    if (validPoolInGroup.length === 0) {
-      showNotice.info('home.components.appProxyHome.failoverNeedPoolNotice')
+    if (validActivePoolCount === 0) {
+      showNotice.info(
+        isCountryMode
+          ? 'home.components.appProxyHome.failoverNeedCountryNotice'
+          : 'home.components.appProxyHome.failoverNeedPoolNotice',
+      )
       return
     }
     const prevNode = effectiveGroup?.now ?? ''
@@ -611,7 +791,8 @@ export const AppProxyOutboundPicker = ({
 
   const failoverLogs = failoverStatus?.logs ?? []
   const latestLog = failoverLogs[0]
-  const isScanningNow = scanningPool || Boolean(failoverStatus?.scanning)
+  const isScanningNow =
+    scanningPool || Boolean(switchingCountry) || Boolean(failoverStatus?.scanning)
   const thresholdOptions = useMemo(() => {
     if (
       FAILOVER_THRESHOLD_OPTIONS.includes(
@@ -625,28 +806,65 @@ export const AppProxyOutboundPicker = ({
     )
   }, [failoverThresholdMs])
 
+  const selectedCountryFlag = normalizedCountry
+    ? countryFlagEmoji(normalizedCountry)
+    : ''
+  const selectedCountryName = normalizedCountry
+    ? getCountryDisplayName(normalizedCountry, isZh)
+    : ''
+
   const failoverSubLabel = isScanningNow
     ? t('home.components.appProxyHome.failoverStatusScanning')
-    : failoverEnabled
-      ? validPoolInGroup.length === 0
-        ? t('home.components.appProxyHome.failoverStatusNeedNodes')
-        : proxyActive
-          ? t('home.components.appProxyHome.failoverStatusMonitoring', {
-              valid: validPoolInGroup.length,
+    : isCountryMode
+      ? failoverEnabled
+        ? !normalizedCountry
+          ? t('home.components.appProxyHome.failoverStatusCountryEmpty')
+          : validActivePoolCount === 0
+            ? t('home.components.appProxyHome.failoverStatusNeedNodes')
+            : proxyActive
+              ? t(
+                  'home.components.appProxyHome.failoverStatusCountryMonitoring',
+                  {
+                    flag: selectedCountryFlag,
+                    country: selectedCountryName,
+                    valid: validActivePoolCount,
+                  },
+                )
+              : t(
+                  'home.components.appProxyHome.failoverStatusCountryStandby',
+                  {
+                    flag: selectedCountryFlag,
+                    country: selectedCountryName,
+                    valid: validActivePoolCount,
+                  },
+                )
+        : selectedCountryGroup
+          ? t('home.components.appProxyHome.failoverStatusCountryOff', {
+              flag: selectedCountryFlag,
+              country: selectedCountryName,
+              count: selectedCountryGroup.count,
             })
-          : t('home.components.appProxyHome.failoverStatusStandby', {
-              valid: validPoolInGroup.length,
+          : t('home.components.appProxyHome.failoverStatusCountryEmpty')
+      : failoverEnabled
+        ? validPoolInGroup.length === 0
+          ? t('home.components.appProxyHome.failoverStatusNeedNodes')
+          : proxyActive
+            ? t('home.components.appProxyHome.failoverStatusMonitoring', {
+                valid: validPoolInGroup.length,
+              })
+            : t('home.components.appProxyHome.failoverStatusStandby', {
+                valid: validPoolInGroup.length,
+              })
+        : validPoolInGroup.length > 0
+          ? t('home.components.appProxyHome.failoverStatusOff', {
+              count: validPoolInGroup.length,
             })
-      : validPoolInGroup.length > 0
-        ? t('home.components.appProxyHome.failoverStatusOff', {
-            count: validPoolInGroup.length,
-          })
-        : t('home.components.appProxyHome.failoverStatusEmpty')
+          : t('home.components.appProxyHome.failoverStatusEmpty')
 
   const failoverStatusColor = isScanningNow
     ? 'info.main'
     : failoverEnabled
-      ? validPoolInGroup.length === 0
+      ? validActivePoolCount === 0
         ? 'warning.main'
         : proxyActive
           ? 'success.main'
@@ -685,6 +903,7 @@ export const AppProxyOutboundPicker = ({
               onChange={(e) => {
                 setNodeKeyword('')
                 setPoolOnly(false)
+                setShowAllCountries(false)
                 void onGroupChange(e.target.value)
               }}
               MenuProps={{
@@ -894,17 +1113,17 @@ export const AppProxyOutboundPicker = ({
             border: 1,
             borderColor: failoverEnabled
               ? alpha(
-                  validPoolInGroup.length === 0
+                  validActivePoolCount === 0
                     ? theme.palette.warning.main
                     : proxyActive
                       ? theme.palette.success.main
                       : theme.palette.text.primary,
-                  validPoolInGroup.length > 0 && !proxyActive ? 0.16 : 0.35,
+                  validActivePoolCount > 0 && !proxyActive ? 0.16 : 0.35,
                 )
               : 'divider',
             bgcolor: failoverEnabled
               ? alpha(
-                  validPoolInGroup.length === 0
+                  validActivePoolCount === 0
                     ? theme.palette.warning.main
                     : proxyActive
                       ? theme.palette.success.main
@@ -919,13 +1138,15 @@ export const AppProxyOutboundPicker = ({
             gap: 0.65,
           }}
         >
-          {/* Row 1: Toggle + Title on left, full status text on right */}
+          {/* Row 1: Toggle + Title + Mode Segmented Pill on left, status on right */}
           <Box
             sx={{
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
-              gap: 1,
+              flexWrap: 'wrap',
+              rowGap: 0.5,
+              gap: 0.75,
             }}
           >
             <Stack
@@ -952,9 +1173,69 @@ export const AppProxyOutboundPicker = ({
                   {t('home.components.appProxyHome.failoverLabel')}
                 </Typography>
               </Tooltip>
+
+              {/* Segmented Mode Toggle: Country vs Manual Pool */}
+              <Box
+                role="group"
+                sx={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  p: '2px',
+                  borderRadius: 1,
+                  border: 1,
+                  borderColor: 'divider',
+                  bgcolor: isDark
+                    ? alpha('#ffffff', 0.04)
+                    : alpha('#000000', 0.04),
+                }}
+              >
+                {(['country', 'manual'] as const).map((modeKey) => {
+                  const active = failoverMode === modeKey
+                  return (
+                    <Box
+                      key={modeKey}
+                      component="button"
+                      type="button"
+                      disabled={syncing || Boolean(switchingCountry)}
+                      aria-pressed={active}
+                      onClick={() => void handleModeChange(modeKey)}
+                      sx={{
+                        all: 'unset',
+                        px: 0.75,
+                        py: 0.1,
+                        borderRadius: 0.75,
+                        fontSize: 11,
+                        lineHeight: 1.5,
+                        fontWeight: active ? 600 : 400,
+                        cursor:
+                          syncing || Boolean(switchingCountry)
+                            ? 'default'
+                            : 'pointer',
+                        color: active ? readablePrimary : 'text.secondary',
+                        bgcolor: active
+                          ? alpha(
+                              theme.palette.primary.main,
+                              isDark ? 0.22 : 0.14,
+                            )
+                          : 'transparent',
+                        transition: 'background-color 120ms ease, color 120ms ease',
+                        '&:hover': active
+                          ? undefined
+                          : {
+                              color: 'text.primary',
+                            },
+                      }}
+                    >
+                      {modeKey === 'country'
+                        ? t('home.components.appProxyHome.failoverModeCountry')
+                        : t('home.components.appProxyHome.failoverModeManual')}
+                    </Box>
+                  )
+                })}
+              </Box>
             </Stack>
 
-            {validPoolInGroup.length > 0 && !isDisabled ? (
+            {validActivePoolCount > 0 && !isDisabled ? (
               <Tooltip
                 title={t('home.components.appProxyHome.failoverViewCheckedHint')}
                 placement="top"
@@ -1012,6 +1293,104 @@ export const AppProxyOutboundPicker = ({
               </Typography>
             )}
           </Box>
+
+          {/* Row 1.5: 1-Click Country Pill Strip (Country Mode) */}
+          {isCountryMode && countryGroups.length > 0 && (
+            <Box
+              sx={{
+                display: 'flex',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: 0.5,
+              }}
+            >
+              {visibleCountries.map((country) => {
+                const isActive = country.code === normalizedCountry
+                const isBusy = switchingCountry === country.code
+                const tooltipText =
+                  country.bestDelay !== null
+                    ? `${country.flag} ${country.label} · ${country.bestDelay} ms · ${t('home.components.appProxyHome.failoverCountrySelectHint')}`
+                    : `${country.flag} ${country.label} · ${t('home.components.appProxyHome.failoverCountrySelectHint')}`
+                return (
+                  <Tooltip
+                    key={country.code}
+                    title={tooltipText}
+                    placement="top"
+                    disableInteractive
+                  >
+                    <span>
+                      <Chip
+                        size="small"
+                        disabled={syncing || Boolean(switchingCountry)}
+                        onClick={() => void handleSelectCountry(country.code)}
+                        icon={
+                          isBusy ? (
+                            <CircularProgress size={10} />
+                          ) : undefined
+                        }
+                        label={
+                          <Box
+                            component="span"
+                            sx={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 0.4,
+                            }}
+                          >
+                            <span>{country.flag}</span>
+                            <span>{country.label}</span>
+                            <Box
+                              component="span"
+                              sx={{
+                                fontFamily: 'monospace',
+                                fontSize: 10.5,
+                                opacity: isActive ? 0.9 : 0.65,
+                              }}
+                            >
+                              {country.count}
+                            </Box>
+                          </Box>
+                        }
+                        color={isActive ? 'primary' : 'default'}
+                        variant={isActive ? 'filled' : 'outlined'}
+                        sx={{
+                          height: 23,
+                          fontSize: 11.5,
+                          fontWeight: isActive ? 600 : 400,
+                          '& .MuiChip-label': { px: 0.8 },
+                          '& .MuiChip-icon': { ml: 0.6, mr: -0.25 },
+                        }}
+                      />
+                    </span>
+                  </Tooltip>
+                )
+              })}
+
+              {(hiddenCountryCount > 0 ||
+                (showAllCountries &&
+                  countryGroups.length > DEFAULT_VISIBLE_COUNTRIES)) && (
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  label={
+                    showAllCountries
+                      ? t('home.components.appProxyHome.failoverCountryLess')
+                      : t('home.components.appProxyHome.failoverCountryMore', {
+                          count: hiddenCountryCount,
+                        })
+                  }
+                  onClick={() => setShowAllCountries((prev) => !prev)}
+                  sx={{
+                    height: 23,
+                    fontSize: 11,
+                    color: 'text.secondary',
+                    borderStyle: 'dashed',
+                    '& .MuiChip-label': { px: 0.75 },
+                  }}
+                />
+              )}
+            </Box>
+          )}
 
           {/* Row 2: Threshold selector on left, manual scan & switch logs on right */}
           <Box
@@ -1123,7 +1502,7 @@ export const AppProxyOutboundPicker = ({
                   <Button
                     size="small"
                     variant="text"
-                    disabled={isScanningNow || validPoolInGroup.length === 0}
+                    disabled={isScanningNow || validActivePoolCount === 0}
                     startIcon={
                       isScanningNow ? (
                         <CircularProgress size={12} />
@@ -1140,7 +1519,7 @@ export const AppProxyOutboundPicker = ({
                       lineHeight: 1.5,
                       textTransform: 'none',
                       color:
-                        validPoolInGroup.length > 0
+                        validActivePoolCount > 0
                           ? readablePrimary
                           : 'text.disabled',
                       '& .MuiButton-startIcon': { mr: 0.35 },
@@ -1392,27 +1771,55 @@ export const AppProxyOutboundPicker = ({
               onClick={() => setOnlyAvailable((prev) => !prev)}
               sx={{ height: 22, fontSize: 11 }}
             />
-            <Tooltip
-              title={t('home.components.appProxyHome.nodePoolChipTooltip')}
-              placement="top"
-              disableInteractive
-            >
-              <Chip
-                size="small"
-                icon={<CheckBoxRounded sx={{ fontSize: 13 }} />}
-                label={t('home.components.appProxyHome.nodePoolFilter', {
-                  count: validPoolInGroup.length,
-                })}
-                color={poolOnly ? 'primary' : 'default'}
-                variant={poolOnly ? 'filled' : 'outlined'}
-                onClick={handleTogglePoolOnly}
-                sx={{
-                  height: 22,
-                  fontSize: 11,
-                  '& .MuiChip-icon': { ml: 0.5, mr: -0.25 },
-                }}
-              />
-            </Tooltip>
+            {isCountryMode ? (
+              selectedCountryGroup && (
+                <Tooltip
+                  title={t(
+                    'home.components.appProxyHome.nodeCountryPoolChipTooltip',
+                  )}
+                  placement="top"
+                  disableInteractive
+                >
+                  <Chip
+                    size="small"
+                    label={t(
+                      'home.components.appProxyHome.nodeCountryPoolFilter',
+                      {
+                        flag: selectedCountryGroup.flag,
+                        country: selectedCountryGroup.label,
+                        count: selectedCountryGroup.count,
+                      },
+                    )}
+                    color={poolOnly ? 'primary' : 'default'}
+                    variant={poolOnly ? 'filled' : 'outlined'}
+                    onClick={handleTogglePoolOnly}
+                    sx={{ height: 22, fontSize: 11 }}
+                  />
+                </Tooltip>
+              )
+            ) : (
+              <Tooltip
+                title={t('home.components.appProxyHome.nodePoolChipTooltip')}
+                placement="top"
+                disableInteractive
+              >
+                <Chip
+                  size="small"
+                  icon={<CheckBoxRounded sx={{ fontSize: 13 }} />}
+                  label={t('home.components.appProxyHome.nodePoolFilter', {
+                    count: validPoolInGroup.length,
+                  })}
+                  color={poolOnly ? 'primary' : 'default'}
+                  variant={poolOnly ? 'filled' : 'outlined'}
+                  onClick={handleTogglePoolOnly}
+                  sx={{
+                    height: 22,
+                    fontSize: 11,
+                    '& .MuiChip-icon': { ml: 0.5, mr: -0.25 },
+                  }}
+                />
+              </Tooltip>
+            )}
             {quickRegions.map((region) => {
               const activeRegion = nodeKeyword.trim() === region
               return (
@@ -1472,8 +1879,9 @@ export const AppProxyOutboundPicker = ({
             </Typography>
           </Box>
 
-          {(failoverNodes.length > 0 ||
-            (!poolOnly && missingTopAvailable.length > 0)) && (
+          {!isCountryMode &&
+            (failoverNodes.length > 0 ||
+              (!poolOnly && missingTopAvailable.length > 0)) && (
             <Box
               sx={{
                 display: 'flex',
@@ -1643,6 +2051,7 @@ export const AppProxyOutboundPicker = ({
             {filteredGroupNodes.map((node) => {
               const isSelected = node.name === selectedName
               const inPool = !node.isGroup && poolSet.has(node.name)
+              const isHotStandby = !node.isGroup && hotStandbySet.has(node.name)
               const delayState = classifyDelay(node.delay, latencyTimeout)
               const delayColor = delayManager.formatDelayColor(
                 node.delay,
@@ -1693,20 +2102,24 @@ export const AppProxyOutboundPicker = ({
                       }}
                     >
                       {!node.isGroup ? (
-                        <Checkbox
-                          size="small"
-                          checked={inPool}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={() => void handleTogglePoolNode(node.name)}
-                          slotProps={{
-                            input: {
-                              'aria-label': t(
-                                'home.components.appProxyHome.nodePoolToggleTooltip',
-                              ),
-                            },
-                          }}
-                          sx={{ p: 0.35, ml: -0.25, flexShrink: 0 }}
-                        />
+                        !isCountryMode ? (
+                          <Checkbox
+                            size="small"
+                            checked={inPool}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={() =>
+                              void handleTogglePoolNode(node.name)
+                            }
+                            slotProps={{
+                              input: {
+                                'aria-label': t(
+                                  'home.components.appProxyHome.nodePoolToggleTooltip',
+                                ),
+                              },
+                            }}
+                            sx={{ p: 0.35, ml: -0.25, flexShrink: 0 }}
+                          />
+                        ) : null
                       ) : (
                         <Tooltip
                           placement="top"
@@ -1755,19 +2168,55 @@ export const AppProxyOutboundPicker = ({
                       </Typography>
                     </Box>
 
-                    {delayLabel && (
-                      <Typography
-                        variant="caption"
-                        sx={{
-                          fontFamily: 'monospace',
-                          fontWeight: delayState === 'measured' ? 500 : 400,
-                          color: resolvedDelayColor,
-                          flexShrink: 0,
-                        }}
-                      >
-                        {delayLabel}
-                      </Typography>
-                    )}
+                    <Stack
+                      direction="row"
+                      spacing={0.5}
+                      sx={{ alignItems: 'center', flexShrink: 0 }}
+                    >
+                      {isHotStandby && (
+                        <Tooltip
+                          placement="top"
+                          disableInteractive
+                          enterDelay={300}
+                          title={t(
+                            'home.components.appProxyHome.nodeHotStandbyTooltip',
+                          )}
+                        >
+                          <Chip
+                            size="small"
+                            label={t(
+                              'home.components.appProxyHome.nodeHotStandbyBadge',
+                            )}
+                            sx={{
+                              height: 18,
+                              fontSize: 10,
+                              fontWeight: 600,
+                              bgcolor: alpha(
+                                theme.palette.warning.main,
+                                isDark ? 0.2 : 0.14,
+                              ),
+                              color: isDark
+                                ? lighten(theme.palette.warning.main, 0.2)
+                                : theme.palette.warning.dark,
+                              '& .MuiChip-label': { px: 0.6 },
+                            }}
+                          />
+                        </Tooltip>
+                      )}
+                      {delayLabel && (
+                        <Typography
+                          variant="caption"
+                          sx={{
+                            fontFamily: 'monospace',
+                            fontWeight: delayState === 'measured' ? 500 : 400,
+                            color: resolvedDelayColor,
+                            flexShrink: 0,
+                          }}
+                        >
+                          {delayLabel}
+                        </Typography>
+                      )}
+                    </Stack>
                   </Box>
                 </MenuItem>
               )

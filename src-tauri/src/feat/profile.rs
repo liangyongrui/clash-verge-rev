@@ -106,8 +106,26 @@ async fn follow_group_selection(group_name: &str) -> Option<std::string::String>
 }
 
 pub async fn switch_proxy_node(group_name: &str, proxy_name: &str, unfix: bool) -> Result<()> {
+    switch_proxy_node_with_close_policy(group_name, proxy_name, unfix, None).await
+}
+
+/// Switches a proxy group selection with an optional override for whether stale connections
+/// on the previous proxy should be closed (`None` follows `verge.auto_close_connection`).
+pub async fn switch_proxy_node_with_close_policy(
+    group_name: &str,
+    proxy_name: &str,
+    unfix: bool,
+    close_existing: Option<bool>,
+) -> Result<()> {
     let mihomo = handle::Handle::mihomo();
-    let auto_close = Config::verge().await.data_arc().auto_close_connection.unwrap_or(false);
+    let auto_close = close_existing
+        .unwrap_or_else(|| false)
+        || (close_existing.is_none()
+            && Config::verge()
+                .await
+                .data_arc()
+                .auto_close_connection
+                .unwrap_or(false));
     let previous_proxy = if auto_close {
         match mihomo.get_proxy_by_name(group_name).await {
             Ok(group) => group.now.filter(|name| !name.is_empty()),

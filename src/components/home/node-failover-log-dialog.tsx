@@ -54,10 +54,14 @@ export const NodeFailoverLogDialog = ({
     switch (entry.reason) {
       case 'timeout':
         return t('home.components.appProxyHome.failoverReasonTimeout')
+      case 'passive_fail':
+        return t('home.components.appProxyHome.failoverReasonPassiveFail')
       case 'high_latency':
         return t('home.components.appProxyHome.failoverReasonHighLatency', {
           ms: entry.thresholdMs,
         })
+      case 'country_switch':
+        return t('home.components.appProxyHome.failoverReasonCountrySwitch')
       case 'not_in_pool':
         return t('home.components.appProxyHome.failoverReasonNotInPool')
       default:
@@ -134,13 +138,34 @@ export const NodeFailoverLogDialog = ({
       ) : (
         <Stack spacing={1} sx={{ pt: 0.5 }}>
           {logs.map((entry) => {
-            const isTimeout = entry.reason === 'timeout'
+            const isSevere =
+              entry.reason === 'timeout' || entry.reason === 'passive_fail'
             const isManual = entry.trigger === 'manual'
-            const reasonColor = isTimeout
+            const isTray = entry.trigger === 'tray'
+            const reasonColor = isSevere
               ? theme.palette.error.main
               : entry.reason === 'high_latency'
                 ? theme.palette.warning.main
                 : readablePrimary
+            const triggerLabel = isTray
+              ? t('home.components.appProxyHome.failoverTriggerTray')
+              : isManual
+                ? t('home.components.appProxyHome.failoverTriggerManual')
+                : t('home.components.appProxyHome.failoverTriggerAuto')
+            const triggerBg = isTray
+              ? alpha(theme.palette.secondary.main, isDark ? 0.22 : 0.14)
+              : isManual
+                ? alpha(theme.palette.info.main, isDark ? 0.2 : 0.12)
+                : alpha(theme.palette.success.main, isDark ? 0.2 : 0.12)
+            const triggerColor = isTray
+              ? isDark
+                ? lighten(theme.palette.secondary.main, 0.35)
+                : theme.palette.secondary.main
+              : isManual
+                ? isDark
+                  ? lighten(theme.palette.info.main, 0.35)
+                  : theme.palette.info.main
+                : theme.palette.success.main
 
             return (
               <Box
@@ -173,32 +198,12 @@ export const NodeFailoverLogDialog = ({
                   >
                     <Chip
                       size="small"
-                      label={
-                        isManual
-                          ? t(
-                              'home.components.appProxyHome.failoverTriggerManual',
-                            )
-                          : t(
-                              'home.components.appProxyHome.failoverTriggerAuto',
-                            )
-                      }
+                      label={triggerLabel}
                       sx={{
                         height: 20,
                         fontSize: 11,
-                        bgcolor: isManual
-                          ? alpha(
-                              theme.palette.info.main,
-                              isDark ? 0.2 : 0.12,
-                            )
-                          : alpha(
-                              theme.palette.success.main,
-                              isDark ? 0.2 : 0.12,
-                            ),
-                        color: isManual
-                          ? isDark
-                            ? lighten(theme.palette.info.main, 0.35)
-                            : theme.palette.info.main
-                          : theme.palette.success.main,
+                        bgcolor: triggerBg,
+                        color: triggerColor,
                         fontWeight: 500,
                       }}
                     />
