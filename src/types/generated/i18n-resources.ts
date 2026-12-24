@@ -142,6 +142,35 @@ export interface TranslationResources {
           domainStatsRangeEmpty: string
           domainStatsTitle: string
           emptyHint: string
+          failoverLabel: string
+          failoverLogClear: string
+          failoverLogCleared: string
+          failoverLogEmpty: string
+          failoverLogMeta: string
+          failoverLogsButton: string
+          failoverLogTitle: string
+          failoverNeedPoolNotice: string
+          failoverPoolAddedNotice: string
+          failoverPoolClearedNotice: string
+          failoverReasonHighLatency: string
+          failoverReasonManual: string
+          failoverReasonNotInPool: string
+          failoverReasonTimeout: string
+          failoverRecentSwitch: string
+          failoverScanKept: string
+          failoverScanNow: string
+          failoverScanSwitched: string
+          failoverStatusEmpty: string
+          failoverStatusMonitoring: string
+          failoverStatusNeedNodes: string
+          failoverStatusOff: string
+          failoverStatusScanning: string
+          failoverThresholdTooltip: string
+          failoverTooltip: string
+          failoverTriggerAuto: string
+          failoverTriggerManual: string
+          nodeAddTopToPool: string
+          nodeClearPool: string
           nodeDelayError: string
           nodeDelayTimeout: string
           nodeFilterClear: string
@@ -149,6 +178,11 @@ export interface TranslationResources {
           nodeFilterMatchedCount: string
           nodeFilterPlaceholder: string
           nodeFilterTotalCount: string
+          nodeGroupBadge: string
+          nodeOnlyAvailable: string
+          nodePoolFilter: string
+          nodePoolGroupUnsupported: string
+          nodePoolToggleTooltip: string
           nodeSortDefaultActive: string
           nodeSortDefaultTooltip: string
           nodeSortDelay: string

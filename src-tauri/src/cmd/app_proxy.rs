@@ -1,6 +1,7 @@
 use super::{CmdResult, StringifyErr as _};
 use crate::core::app_proxy::{self, AppProxyStatus, InstalledAppInfo};
 use crate::core::domain_traffic::{self, BackgroundDomainTrafficDrain};
+use crate::core::node_failover::{self, NodeFailoverStatus};
 
 #[tauri::command]
 #[specta::specta]
@@ -28,4 +29,23 @@ pub async fn sync_app_proxy() -> CmdResult<AppProxyStatus> {
 #[specta::specta]
 pub async fn drain_background_domain_traffic() -> CmdResult<BackgroundDomainTrafficDrain> {
     Ok(domain_traffic::drain_deltas())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_node_failover_status() -> CmdResult<NodeFailoverStatus> {
+    Ok(node_failover::get_status().await)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn trigger_node_failover_now() -> CmdResult<NodeFailoverStatus> {
+    node_failover::trigger_failover_now().await.stringify_err()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn clear_node_failover_logs() -> CmdResult<()> {
+    node_failover::clear_logs();
+    Ok(())
 }

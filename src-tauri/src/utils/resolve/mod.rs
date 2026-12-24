@@ -95,6 +95,7 @@ async fn resolve_setup() {
     // never blocks tray initialization or `resolve_done()`.
     AsyncHandler::spawn(|| async {
         crate::core::app_proxy::sync_on_startup().await;
+        crate::core::node_failover::init_on_startup().await;
         refresh_tray_menu().await;
     });
 

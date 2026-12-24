@@ -1,6 +1,8 @@
 import {
+  BoltRounded,
   CheckRounded,
   CloseRounded,
+  HistoryRounded,
   KeyboardArrowDownRounded,
   NetworkCheckRounded,
   SearchRounded,
@@ -9,6 +11,7 @@ import {
 import {
   Box,
   Button,
+  Checkbox,
   Chip,
   CircularProgress,
   IconButton,
@@ -26,10 +29,25 @@ import {
   useTheme,
 } from '@mui/material'
 import { useLockFn } from 'ahooks'
-import { type MouseEvent, useCallback, useMemo, useRef, useState } from 'react'
+import dayjs from 'dayjs'
+import {
+  type MouseEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { Switch } from '@/components/base'
 import { useGroupDelays } from '@/hooks/use-group-delays'
+import {
+  type NodeFailoverStatus,
+  clearNodeFailoverLogs,
+  getNodeFailoverStatus,
+  triggerNodeFailoverNow,
+} from '@/services/cmds'
 import delayManager from '@/services/delay'
 import { showNotice } from '@/services/notice-service'
 import {
@@ -43,32 +61,71 @@ import {
 } from '@/types/proxy-view'
 import { isInternalAppProxyGroup } from '@/utils/app-proxy-bypass'
 import { classifyDelay } from '@/utils/delay'
-import { filterAndSortOutboundNodes } from '@/utils/node-filter-sort'
+import {
+  type OutboundNodeOption,
+  filterAndSortOutboundNodes,
+  pickTopAvailablePoolCandidates,
+} from '@/utils/node-filter-sort'
+
+import { NodeFailoverLogDialog } from './node-failover-log-dialog'
+
+const BUILTIN_NON_PROXY_NAMES = new Set([
+  'DIRECT',
+  'REJECT',
+  'REJECT-DROP',
+  'PASS',
+  'COMPATIBLE',
+  'GLOBAL',
+])
+
+const QUICK_REGION_KEYWORDS = [
+  '日本',
+  '美国',
+  '新加坡',
+  '香港',
+  '台湾',
+  '德国',
+  '英国',
+] as const
+
+const FAILOVER_THRESHOLD_OPTIONS = [300, 400, 600, 800] as const
 
 interface AppProxyOutboundPickerProps {
   proxyView: ProxyViewV1 | undefined
   activeGroup: ProxyGroupView | undefined
   groupOptions: ProxyGroupView[]
+  proxyActive: boolean
+  pageVisible: boolean
   tunEnabled: boolean
   clashMode: string
   syncing: boolean
   latencyTimeout: number
   defaultLatencyTest: string | undefined
+  failoverEnabled: boolean
+  failoverNodes: string[]
+  failoverThresholdMs: number
   onGroupChange: (nextGroup: string) => Promise<void>
   onNodeSelect: (groupName: string, nextNode: string, fixed?: string) => void
+  onPatchFailover: (patch: Partial<IVergeConfig>) => Promise<void>
 }
 
 export const AppProxyOutboundPicker = ({
   proxyView,
   activeGroup,
   groupOptions,
+  proxyActive,
+  pageVisible,
   tunEnabled,
   clashMode,
   syncing,
   latencyTimeout,
   defaultLatencyTest,
+  failoverEnabled,
+  failoverNodes,
+  failoverThresholdMs,
   onGroupChange,
   onNodeSelect,
+  onPatchFailover,
 }: AppProxyOutboundPickerProps) => {
   const { t } = useTranslation()
   const theme = useTheme()
@@ -80,7 +137,23 @@ export const AppProxyOutboundPicker = ({
   )
   const [nodeKeyword, setNodeKeyword] = useState('')
   const [sortNodesByDelay, setSortNodesByDelay] = useState(false)
+  const [onlyAvailable, setOnlyAvailable] = useState(false)
+  const [poolOnly, setPoolOnly] = useState(false)
+  const [failoverStatus, setFailoverStatus] =
+    useState<NodeFailoverStatus | null>(null)
+  const [loadingFailover, setLoadingFailover] = useState(false)
+  const [scanningPool, setScanningPool] = useState(false)
+  const [logDialogOpen, setLogDialogOpen] = useState(false)
   const nodeSearchInputRef = useRef<HTMLInputElement | null>(null)
+  const mountedRef = useRef(true)
+  const failoverReqIdRef = useRef(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const isGlobalTun = Boolean(tunEnabled && clashMode === 'global')
   const effectiveGroup =
@@ -107,11 +180,11 @@ export const AppProxyOutboundPicker = ({
     void groupDelaySignal
     if (!proxyView || !effectiveGroup) {
       return {
-        groupNodes: [] as { name: string; delay: number }[],
+        groupNodes: [] as OutboundNodeOption[],
         groupMembers: [] as InteractableProxyMember[],
       }
     }
-    const items: { name: string; delay: number }[] = []
+    const items: OutboundNodeOption[] = []
     const members: InteractableProxyMember[] = []
     const seen = new Set<string>()
     for (const memberRef of effectiveGroup.members) {
@@ -123,7 +196,10 @@ export const AppProxyOutboundPicker = ({
         if (seen.has(detail.name)) continue
         seen.add(detail.name)
         const delay = delayManager.getDelayFix(resolved, effectiveGroup.name)
-        items.push({ name: detail.name, delay })
+        const isGroup =
+          resolved.kind === 'group' ||
+          BUILTIN_NON_PROXY_NAMES.has(detail.name.toUpperCase())
+        items.push({ name: detail.name, delay, isGroup })
         members.push(resolved)
       } catch {
         // Ignore unresolved members.
@@ -132,6 +208,27 @@ export const AppProxyOutboundPicker = ({
     return { groupNodes: items, groupMembers: members }
   }, [proxyView, effectiveGroup, groupDelaySignal])
 
+  const poolSet = useMemo(() => new Set(failoverNodes), [failoverNodes])
+
+  const validPoolInGroup = useMemo(
+    () =>
+      groupNodes.filter((node) => !node.isGroup && poolSet.has(node.name)),
+    [groupNodes, poolSet],
+  )
+
+  const quickRegions = useMemo(() => {
+    const matched: string[] = []
+    for (const region of QUICK_REGION_KEYWORDS) {
+      if (
+        groupNodes.some((node) => !node.isGroup && node.name.includes(region))
+      ) {
+        matched.push(region)
+        if (matched.length >= 4) break
+      }
+    }
+    return matched
+  }, [groupNodes])
+
   const filteredGroupNodes = useMemo(
     () =>
       filterAndSortOutboundNodes(
@@ -139,9 +236,65 @@ export const AppProxyOutboundPicker = ({
         nodeKeyword,
         sortNodesByDelay,
         latencyTimeout,
+        {
+          onlyAvailable,
+          poolOnly,
+          poolSet,
+        },
       ),
-    [groupNodes, nodeKeyword, sortNodesByDelay, latencyTimeout],
+    [
+      groupNodes,
+      nodeKeyword,
+      sortNodesByDelay,
+      latencyTimeout,
+      onlyAvailable,
+      poolOnly,
+      poolSet,
+    ],
   )
+
+  const topAvailableCandidates = useMemo(
+    () =>
+      pickTopAvailablePoolCandidates(filteredGroupNodes, 10, latencyTimeout),
+    [filteredGroupNodes, latencyTimeout],
+  )
+
+  const refreshFailoverStatus = useCallback(async () => {
+    const reqId = ++failoverReqIdRef.current
+    setLoadingFailover(true)
+    try {
+      const next = await getNodeFailoverStatus()
+      if (mountedRef.current && reqId === failoverReqIdRef.current) {
+        setFailoverStatus(next)
+      }
+    } catch {
+      // Ignore transient status fetch failures.
+    } finally {
+      if (mountedRef.current && reqId === failoverReqIdRef.current) {
+        setLoadingFailover(false)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshFailoverStatus()
+  }, [
+    refreshFailoverStatus,
+    effectiveGroup?.name,
+    effectiveGroup?.now,
+    failoverEnabled,
+    failoverNodes.length,
+    failoverThresholdMs,
+    proxyActive,
+  ])
+
+  useEffect(() => {
+    if (!pageVisible || !failoverEnabled || !proxyActive) return
+    const timer = window.setInterval(() => {
+      void refreshFailoverStatus()
+    }, 15_000)
+    return () => window.clearInterval(timer)
+  }, [pageVisible, failoverEnabled, proxyActive, refreshFailoverStatus])
 
   const handleOpenNodePicker = useCallback(
     (event: MouseEvent<HTMLElement>) => {
@@ -189,6 +342,117 @@ export const AppProxyOutboundPicker = ({
     [effectiveGroup, isSelectableGroup, onNodeSelect],
   )
 
+  const handleTogglePoolNode = useCallback(
+    async (nodeName: string) => {
+      const next = poolSet.has(nodeName)
+        ? failoverNodes.filter((item) => item !== nodeName)
+        : [...failoverNodes, nodeName]
+      await onPatchFailover({ app_proxy_failover_nodes: next })
+    },
+    [failoverNodes, onPatchFailover, poolSet],
+  )
+
+  const handleAddTopToPool = useCallback(async () => {
+    if (topAvailableCandidates.length === 0) return
+    const merged = [...failoverNodes]
+    let added = 0
+    for (const name of topAvailableCandidates) {
+      if (!poolSet.has(name)) {
+        merged.push(name)
+        added += 1
+      }
+    }
+    if (added === 0) return
+    await onPatchFailover({ app_proxy_failover_nodes: merged })
+    showNotice.success(
+      t('home.components.appProxyHome.failoverPoolAddedNotice', {
+        count: added,
+      }),
+    )
+  }, [failoverNodes, onPatchFailover, poolSet, t, topAvailableCandidates])
+
+  const handleClearPool = useCallback(async () => {
+    if (failoverNodes.length === 0) return
+    setPoolOnly(false)
+    await onPatchFailover({
+      app_proxy_failover_nodes: [],
+      ...(failoverEnabled ? { app_proxy_failover_enabled: false } : {}),
+    })
+    showNotice.info('home.components.appProxyHome.failoverPoolClearedNotice')
+  }, [failoverEnabled, failoverNodes.length, onPatchFailover])
+
+  const handleToggleFailover = useLockFn(async (nextEnabled: boolean) => {
+    if (nextEnabled && validPoolInGroup.length === 0) {
+      showNotice.info('home.components.appProxyHome.failoverNeedPoolNotice')
+      return
+    }
+    await onPatchFailover({ app_proxy_failover_enabled: nextEnabled })
+  })
+
+  const handleThresholdChange = useCallback(
+    async (nextThreshold: number) => {
+      await onPatchFailover({ app_proxy_failover_threshold_ms: nextThreshold })
+    },
+    [onPatchFailover],
+  )
+
+  const handleScanFailoverNow = useLockFn(async () => {
+    if (validPoolInGroup.length === 0) {
+      showNotice.info('home.components.appProxyHome.failoverNeedPoolNotice')
+      return
+    }
+    const prevNode = effectiveGroup?.now ?? ''
+    setScanningPool(true)
+    try {
+      const nextStatus = await triggerNodeFailoverNow()
+      if (mountedRef.current) {
+        failoverReqIdRef.current += 1
+        setFailoverStatus(nextStatus)
+      }
+      if (effectiveGroup && nextStatus.lastScanDelays) {
+        for (const [nodeName, delay] of Object.entries(
+          nextStatus.lastScanDelays,
+        )) {
+          if (typeof delay === 'number') {
+            delayManager.setDelay(nodeName, effectiveGroup.name, delay)
+          }
+        }
+        delayManager.notifyGroup(effectiveGroup.name)
+      }
+      if (
+        nextStatus.currentNode &&
+        nextStatus.currentNode !== prevNode &&
+        typeof nextStatus.currentDelay === 'number' &&
+        nextStatus.currentDelay > 0
+      ) {
+        showNotice.success(
+          t('home.components.appProxyHome.failoverScanSwitched', {
+            node: nextStatus.currentNode,
+            delay: nextStatus.currentDelay,
+          }),
+        )
+      } else {
+        showNotice.info('home.components.appProxyHome.failoverScanKept')
+      }
+    } catch (err) {
+      showNotice.error(err)
+    } finally {
+      if (mountedRef.current) {
+        setScanningPool(false)
+      }
+    }
+  })
+
+  const handleClearLogs = useLockFn(async () => {
+    try {
+      await clearNodeFailoverLogs()
+      await refreshFailoverStatus()
+      showNotice.info('home.components.appProxyHome.failoverLogCleared')
+    } catch (err) {
+      showNotice.error(err)
+    }
+  })
+
   const selectedName = effectiveGroup?.now ?? ''
   const currentNode = selectedName
     ? groupNodes.find((n) => n.name === selectedName)
@@ -216,6 +480,36 @@ export const AppProxyOutboundPicker = ({
       : alpha(currentDelayChipColor, isDark ? 0.18 : 0.12)
   const isDisabled =
     !effectiveGroup || groupNodes.length === 0 || !isSelectableGroup
+
+  const failoverLogs = failoverStatus?.logs ?? []
+  const latestLog = failoverLogs[0]
+  const isScanningNow = scanningPool || Boolean(failoverStatus?.scanning)
+  const thresholdOptions = useMemo(() => {
+    if (
+      FAILOVER_THRESHOLD_OPTIONS.includes(
+        failoverThresholdMs as (typeof FAILOVER_THRESHOLD_OPTIONS)[number],
+      )
+    ) {
+      return [...FAILOVER_THRESHOLD_OPTIONS]
+    }
+    return [...FAILOVER_THRESHOLD_OPTIONS, failoverThresholdMs].sort(
+      (a, b) => a - b,
+    )
+  }, [failoverThresholdMs])
+
+  const failoverSubLabel = isScanningNow
+    ? t('home.components.appProxyHome.failoverStatusScanning')
+    : failoverEnabled
+      ? validPoolInGroup.length === 0
+        ? t('home.components.appProxyHome.failoverStatusNeedNodes')
+        : t('home.components.appProxyHome.failoverStatusMonitoring', {
+            valid: validPoolInGroup.length,
+          })
+      : validPoolInGroup.length > 0
+        ? t('home.components.appProxyHome.failoverStatusOff', {
+            count: validPoolInGroup.length,
+          })
+        : t('home.components.appProxyHome.failoverStatusEmpty')
 
   return (
     <Box>
@@ -397,6 +691,212 @@ export const AppProxyOutboundPicker = ({
         </Box>
       </Tooltip>
 
+      {/* Auto Failover Strip */}
+      {isSelectableGroup && (
+        <Box
+          sx={{
+            mt: 1,
+            px: 1,
+            py: 0.75,
+            borderRadius: 1,
+            border: 1,
+            borderColor: failoverEnabled
+              ? alpha(
+                  validPoolInGroup.length > 0
+                    ? theme.palette.success.main
+                    : theme.palette.warning.main,
+                  0.35,
+                )
+              : 'divider',
+            bgcolor: failoverEnabled
+              ? alpha(
+                  validPoolInGroup.length > 0
+                    ? theme.palette.success.main
+                    : theme.palette.warning.main,
+                  isDark ? 0.08 : 0.05,
+                )
+              : isDark
+                ? alpha('#ffffff', 0.02)
+                : alpha('#000000', 0.015),
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 0.5,
+          }}
+        >
+          <Box
+            sx={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 0.75,
+              flexWrap: 'wrap',
+            }}
+          >
+            <Stack
+              direction="row"
+              spacing={0.75}
+              sx={{ alignItems: 'center', minWidth: 0, flex: 1 }}
+            >
+              <Switch
+                size="small"
+                disabled={syncing}
+                checked={failoverEnabled}
+                onChange={(_, val) => void handleToggleFailover(val)}
+              />
+              <Tooltip
+                title={t('home.components.appProxyHome.failoverTooltip')}
+              >
+                <Typography
+                  variant="caption"
+                  noWrap
+                  sx={{ fontWeight: 500, cursor: 'help' }}
+                >
+                  {t('home.components.appProxyHome.failoverLabel')}
+                </Typography>
+              </Tooltip>
+              <Typography
+                variant="caption"
+                noWrap
+                title={failoverSubLabel}
+                sx={{
+                  color: isScanningNow
+                    ? 'info.main'
+                    : failoverEnabled
+                      ? validPoolInGroup.length > 0
+                        ? 'success.main'
+                        : 'warning.main'
+                      : 'text.secondary',
+                  minWidth: 0,
+                  flex: 1,
+                }}
+              >
+                {failoverSubLabel}
+              </Typography>
+            </Stack>
+
+            <Stack
+              direction="row"
+              spacing={0.5}
+              sx={{ alignItems: 'center', flexShrink: 0 }}
+            >
+              <Tooltip
+                title={t(
+                  'home.components.appProxyHome.failoverThresholdTooltip',
+                )}
+              >
+                <Select
+                  variant="standard"
+                  disableUnderline
+                  size="small"
+                  disabled={syncing}
+                  value={failoverThresholdMs}
+                  onChange={(e) =>
+                    void handleThresholdChange(Number(e.target.value))
+                  }
+                  sx={{
+                    fontSize: 11.5,
+                    fontFamily: 'monospace',
+                    color: 'text.secondary',
+                    '& .MuiSelect-select': { py: 0, pr: '18px !important' },
+                  }}
+                >
+                  {thresholdOptions.map((ms) => (
+                    <MenuItem key={ms} value={ms}>
+                      <Typography
+                        variant="caption"
+                        sx={{ fontFamily: 'monospace' }}
+                      >
+                        {`>${ms}ms`}
+                      </Typography>
+                    </MenuItem>
+                  ))}
+                </Select>
+              </Tooltip>
+
+              <Tooltip
+                title={t('home.components.appProxyHome.failoverScanNow')}
+              >
+                <span>
+                  <IconButton
+                    size="small"
+                    disabled={isScanningNow || validPoolInGroup.length === 0}
+                    onClick={() => void handleScanFailoverNow()}
+                    sx={{ p: 0.35 }}
+                  >
+                    {isScanningNow ? (
+                      <CircularProgress size={13} />
+                    ) : (
+                      <BoltRounded
+                        sx={{
+                          fontSize: 15,
+                          color:
+                            validPoolInGroup.length > 0
+                              ? readablePrimary
+                              : 'text.disabled',
+                        }}
+                      />
+                    )}
+                  </IconButton>
+                </span>
+              </Tooltip>
+
+              <Button
+                size="small"
+                variant="text"
+                startIcon={<HistoryRounded sx={{ fontSize: 14 }} />}
+                onClick={() => {
+                  setLogDialogOpen(true)
+                  void refreshFailoverStatus()
+                }}
+                sx={{
+                  minWidth: 'fit-content',
+                  px: 0.5,
+                  py: 0,
+                  fontSize: 11.5,
+                  lineHeight: 1.5,
+                  textTransform: 'none',
+                  color: failoverLogs.length > 0 ? readablePrimary : 'text.secondary',
+                }}
+              >
+                {failoverLogs.length > 0
+                  ? `${t('home.components.appProxyHome.failoverLogsButton')} (${failoverLogs.length})`
+                  : t('home.components.appProxyHome.failoverLogsButton')}
+              </Button>
+            </Stack>
+          </Box>
+
+          {latestLog && (
+            <Typography
+              variant="caption"
+              noWrap
+              title={t('home.components.appProxyHome.failoverRecentSwitch', {
+                time: dayjs(latestLog.timestamp).format('MM-DD HH:mm'),
+                from: latestLog.fromNode || '—',
+                to: latestLog.toNode,
+                delay: latestLog.toDelay,
+              })}
+              onClick={() => {
+                setLogDialogOpen(true)
+                void refreshFailoverStatus()
+              }}
+              sx={{
+                color: 'text.secondary',
+                fontSize: 11,
+                cursor: 'pointer',
+                '&:hover': { color: 'text.primary' },
+              }}
+            >
+              {t('home.components.appProxyHome.failoverRecentSwitch', {
+                time: dayjs(latestLog.timestamp).format('MM-DD HH:mm'),
+                from: latestLog.fromNode || '—',
+                to: latestLog.toNode,
+                delay: latestLog.toDelay,
+              })}
+            </Typography>
+          )}
+        </Box>
+      )}
+
       <Popover
         open={isOpen}
         anchorEl={nodePickerAnchor}
@@ -413,7 +913,7 @@ export const AppProxyOutboundPicker = ({
           paper: {
             sx: {
               mt: 0.5,
-              width: Math.max(nodePickerAnchor?.offsetWidth ?? 0, 340),
+              width: Math.max(nodePickerAnchor?.offsetWidth ?? 0, 380),
               maxWidth: 'calc(100vw - 32px)',
               border: 1,
               borderColor: isDark
@@ -440,7 +940,7 @@ export const AppProxyOutboundPicker = ({
           },
         }}
       >
-        {/* Sticky Filter & Delay Sort Toolbar */}
+        {/* Sticky Filter, Quick Chips & Delay Sort Toolbar */}
         <Box
           sx={{
             p: 1,
@@ -551,16 +1051,59 @@ export const AppProxyOutboundPicker = ({
             </Tooltip>
           </Stack>
 
+          {/* Quick Filter Chips */}
+          <Stack
+            direction="row"
+            spacing={0.5}
+            sx={{ alignItems: 'center', flexWrap: 'wrap', rowGap: 0.5 }}
+          >
+            <Chip
+              size="small"
+              label={t('home.components.appProxyHome.nodeOnlyAvailable')}
+              color={onlyAvailable ? 'success' : 'default'}
+              variant={onlyAvailable ? 'filled' : 'outlined'}
+              onClick={() => setOnlyAvailable((prev) => !prev)}
+              sx={{ height: 22, fontSize: 11 }}
+            />
+            <Chip
+              size="small"
+              label={t('home.components.appProxyHome.nodePoolFilter', {
+                count: validPoolInGroup.length,
+              })}
+              color={poolOnly ? 'primary' : 'default'}
+              variant={poolOnly ? 'filled' : 'outlined'}
+              onClick={() => setPoolOnly((prev) => !prev)}
+              sx={{ height: 22, fontSize: 11 }}
+            />
+            {quickRegions.map((region) => {
+              const activeRegion = nodeKeyword.trim() === region
+              return (
+                <Chip
+                  key={region}
+                  size="small"
+                  label={region}
+                  color={activeRegion ? 'primary' : 'default'}
+                  variant={activeRegion ? 'filled' : 'outlined'}
+                  onClick={() =>
+                    setNodeKeyword(activeRegion ? '' : region)
+                  }
+                  sx={{ height: 22, fontSize: 11 }}
+                />
+              )
+            })}
+          </Stack>
+
           <Box
             sx={{
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
+              gap: 1,
               px: 0.25,
             }}
           >
             <Typography variant="caption" color="text.secondary">
-              {nodeKeyword.trim()
+              {nodeKeyword.trim() || onlyAvailable || poolOnly
                 ? t('home.components.appProxyHome.nodeFilterMatchedCount', {
                     matched: filteredGroupNodes.length,
                     total: groupNodes.length,
@@ -569,23 +1112,68 @@ export const AppProxyOutboundPicker = ({
                     total: groupNodes.length,
                   })}
             </Typography>
-            <Typography
-              variant="caption"
-              sx={{
-                color: testingDelay
-                  ? 'info.main'
-                  : sortNodesByDelay
-                    ? readablePrimary
-                    : 'text.secondary',
-                fontWeight: sortNodesByDelay ? 500 : 400,
-              }}
+
+            <Stack
+              direction="row"
+              spacing={0.75}
+              sx={{ alignItems: 'center' }}
             >
-              {testingDelay
-                ? t('home.components.appProxyHome.nodeTestingDelay')
-                : sortNodesByDelay
-                  ? t('home.components.appProxyHome.nodeSortDelayActive')
-                  : t('home.components.appProxyHome.nodeSortDefaultActive')}
-            </Typography>
+              {poolOnly && failoverNodes.length > 0 ? (
+                <Button
+                  size="small"
+                  variant="text"
+                  color="warning"
+                  onClick={() => void handleClearPool()}
+                  sx={{
+                    minWidth: 'fit-content',
+                    px: 0.5,
+                    py: 0,
+                    fontSize: 11,
+                    lineHeight: 1.4,
+                    textTransform: 'none',
+                  }}
+                >
+                  {t('home.components.appProxyHome.nodeClearPool')}
+                </Button>
+              ) : topAvailableCandidates.length > 0 ? (
+                <Button
+                  size="small"
+                  variant="text"
+                  onClick={() => void handleAddTopToPool()}
+                  sx={{
+                    minWidth: 'fit-content',
+                    px: 0.5,
+                    py: 0,
+                    fontSize: 11,
+                    lineHeight: 1.4,
+                    textTransform: 'none',
+                    color: readablePrimary,
+                  }}
+                >
+                  {t('home.components.appProxyHome.nodeAddTopToPool', {
+                    count: topAvailableCandidates.length,
+                  })}
+                </Button>
+              ) : null}
+
+              <Typography
+                variant="caption"
+                sx={{
+                  color: testingDelay
+                    ? 'info.main'
+                    : sortNodesByDelay
+                      ? readablePrimary
+                      : 'text.secondary',
+                  fontWeight: sortNodesByDelay ? 500 : 400,
+                }}
+              >
+                {testingDelay
+                  ? t('home.components.appProxyHome.nodeTestingDelay')
+                  : sortNodesByDelay
+                    ? t('home.components.appProxyHome.nodeSortDelayActive')
+                    : t('home.components.appProxyHome.nodeSortDefaultActive')}
+              </Typography>
+            </Stack>
           </Box>
         </Box>
 
@@ -595,12 +1183,14 @@ export const AppProxyOutboundPicker = ({
             <Typography variant="body2" color="text.secondary">
               {t('home.components.appProxyHome.nodeFilterEmpty')}
             </Typography>
-            {nodeKeyword.trim() && (
+            {(nodeKeyword.trim() || onlyAvailable || poolOnly) && (
               <Button
                 size="small"
                 variant="text"
                 onClick={() => {
                   setNodeKeyword('')
+                  setOnlyAvailable(false)
+                  setPoolOnly(false)
                   nodeSearchInputRef.current?.focus()
                 }}
                 sx={{ mt: 0.5, textTransform: 'none' }}
@@ -620,6 +1210,7 @@ export const AppProxyOutboundPicker = ({
           >
             {filteredGroupNodes.map((node) => {
               const isSelected = node.name === selectedName
+              const inPool = !node.isGroup && poolSet.has(node.name)
               const delayState = classifyDelay(node.delay, latencyTimeout)
               const delayColor = delayManager.formatDelayColor(
                 node.delay,
@@ -648,7 +1239,7 @@ export const AppProxyOutboundPicker = ({
                     handleSelectNode(node.name)
                     handleCloseNodePicker()
                   }}
-                  sx={{ py: 0.75, px: 1.5 }}
+                  sx={{ py: 0.55, px: 1 }}
                 >
                   <Box
                     sx={{
@@ -656,7 +1247,7 @@ export const AppProxyOutboundPicker = ({
                       alignItems: 'center',
                       justifyContent: 'space-between',
                       width: '100%',
-                      gap: 1.5,
+                      gap: 1,
                       minWidth: 0,
                     }}
                   >
@@ -664,11 +1255,50 @@ export const AppProxyOutboundPicker = ({
                       sx={{
                         display: 'flex',
                         alignItems: 'center',
-                        gap: 0.75,
+                        gap: 0.5,
                         minWidth: 0,
                         flex: 1,
                       }}
                     >
+                      {!node.isGroup ? (
+                        <Tooltip
+                          title={t(
+                            'home.components.appProxyHome.nodePoolToggleTooltip',
+                          )}
+                        >
+                          <Checkbox
+                            size="small"
+                            checked={inPool}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              void handleTogglePoolNode(node.name)
+                            }}
+                            sx={{ p: 0.25, flexShrink: 0 }}
+                          />
+                        </Tooltip>
+                      ) : (
+                        <Tooltip
+                          title={t(
+                            'home.components.appProxyHome.nodePoolGroupUnsupported',
+                          )}
+                        >
+                          <Chip
+                            size="small"
+                            variant="outlined"
+                            label={t(
+                              'home.components.appProxyHome.nodeGroupBadge',
+                            )}
+                            sx={{
+                              height: 18,
+                              fontSize: 10,
+                              color: 'text.secondary',
+                              flexShrink: 0,
+                              '& .MuiChip-label': { px: 0.6 },
+                            }}
+                          />
+                        </Tooltip>
+                      )}
+
                       {isSelected && (
                         <CheckRounded
                           sx={{
@@ -711,6 +1341,15 @@ export const AppProxyOutboundPicker = ({
           </MenuList>
         )}
       </Popover>
+
+      <NodeFailoverLogDialog
+        open={logDialogOpen}
+        logs={failoverLogs}
+        loading={loadingFailover}
+        onClose={() => setLogDialogOpen(false)}
+        onRefresh={() => void refreshFailoverStatus()}
+        onClear={() => void handleClearLogs()}
+      />
     </Box>
   )
 }

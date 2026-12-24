@@ -85,6 +85,18 @@ pub struct IVerge {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_proxy_preserve_profile_rules: Option<bool>,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_proxy_failover_enabled: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_proxy_failover_nodes: Option<Vec<String>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_proxy_failover_threshold_ms: Option<u32>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_proxy_failover_interval_secs: Option<u64>,
+
     pub enable_auto_launch: Option<bool>,
 
     pub enable_silent_start: Option<bool>,
@@ -450,6 +462,10 @@ impl IVerge {
         patch_opt_field!(self, patch, app_proxy_direct_cn);
         patch_opt_field!(self, patch, app_proxy_bypass_domains);
         patch_opt_field!(self, patch, app_proxy_preserve_profile_rules);
+        patch_opt_field!(self, patch, app_proxy_failover_enabled);
+        patch_opt_field!(self, patch, app_proxy_failover_nodes);
+        patch_opt_field!(self, patch, app_proxy_failover_threshold_ms);
+        patch_opt_field!(self, patch, app_proxy_failover_interval_secs);
         patch_opt_field!(self, patch, enable_auto_launch);
         patch_opt_field!(self, patch, enable_silent_start);
         patch_opt_field!(self, patch, enable_hover_jump_navigator);

@@ -20,6 +20,8 @@ import type {
 export type {
   AppProxyStatus,
   BackgroundDomainTrafficDrain,
+  FailoverSwitchLogEntry,
+  NodeFailoverStatus_Serialize as NodeFailoverStatus,
   RunningMode,
   RunStateView_Serialize as RunState,
   FailedOperation,
@@ -520,4 +522,16 @@ export async function syncAppProxy() {
 
 export async function drainBackgroundDomainTraffic() {
   return commands.drainBackgroundDomainTraffic()
+}
+
+export async function getNodeFailoverStatus() {
+  return commands.getNodeFailoverStatus()
+}
+
+export async function triggerNodeFailoverNow() {
+  return commands.triggerNodeFailoverNow()
+}
+
+export async function clearNodeFailoverLogs() {
+  return commands.clearNodeFailoverLogs()
 }

@@ -230,6 +230,11 @@ class DelayManager {
     }
   }
 
+  /** Publishes external delay updates (e.g. backend failover scan) to group subscribers. */
+  notifyGroup(group: string) {
+    this.queueGroupNotification(group)
+  }
+
   setDelay(
     name: string,
     group: string,

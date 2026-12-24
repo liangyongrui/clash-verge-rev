@@ -142,6 +142,12 @@ export const AppProxyHomeView = ({
     () => (verge?.app_proxy_bypass_domains ?? []).filter(Boolean),
     [verge?.app_proxy_bypass_domains],
   )
+  const failoverEnabled = Boolean(verge?.app_proxy_failover_enabled)
+  const failoverNodes = useMemo(
+    () => (verge?.app_proxy_failover_nodes ?? []).filter(Boolean),
+    [verge?.app_proxy_failover_nodes],
+  )
+  const failoverThresholdMs = verge?.app_proxy_failover_threshold_ms ?? 400
   const latencyTimeout =
     verge?.default_latency_timeout || DEFAULT_DELAY_TIMEOUT
 
@@ -367,6 +373,19 @@ export const AppProxyHomeView = ({
       // Notice already shown.
     }
   })
+
+  const handlePatchFailover = useCallback(
+    async (patch: Partial<IVergeConfig>) => {
+      mutateVerge((prev) => ({ ...prev, ...patch }))
+      try {
+        await patchVerge(patch)
+      } catch (err) {
+        mutateVerge()
+        showNotice.error(err)
+      }
+    },
+    [mutateVerge, patchVerge],
+  )
 
   const handleNodeSelect = useCallback(
     (groupName: string, nextNode: string, fixed?: string) => {
@@ -791,13 +810,19 @@ export const AppProxyHomeView = ({
               proxyView={proxyView}
               activeGroup={activeGroup}
               groupOptions={groupOptions}
+              proxyActive={enabled || tunEnabled}
+              pageVisible={pageVisible}
               tunEnabled={tunEnabled}
               clashMode={clashMode}
               syncing={syncing}
               latencyTimeout={latencyTimeout}
               defaultLatencyTest={verge?.default_latency_test ?? undefined}
+              failoverEnabled={failoverEnabled}
+              failoverNodes={failoverNodes}
+              failoverThresholdMs={failoverThresholdMs}
               onGroupChange={handleGroupChange}
               onNodeSelect={handleNodeSelect}
+              onPatchFailover={handlePatchFailover}
             />
 
             <Box

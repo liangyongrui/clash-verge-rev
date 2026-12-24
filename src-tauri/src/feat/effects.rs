@@ -27,6 +27,7 @@ pub(super) enum AfterCommit {
     BackupSettings,
     CloseBypassedConnections,
     FlushAppProxyDns,
+    SyncFailoverWatchdog,
 }
 
 #[derive(Default)]
@@ -50,7 +51,7 @@ macro_rules! select_field {
         }
     };
     ($effects:ident, $field:ident, Tun) => {
-        select_field!($effects, $field, [ClashConfig, TrayMenu, TrayTooltip, TrayIcon]);
+        select_field!($effects, $field, ([ClashConfig, TrayMenu, TrayTooltip, TrayIcon], AfterCommit [SyncFailoverWatchdog]));
         #[cfg(target_os = "linux")]
         if *$field == Some(true) { $effects.before_commit.insert(Effect::RestartCore); }
     };
@@ -93,12 +94,16 @@ verge_registry! {
     sysproxy_tray_icon => [TrayIcon];
     tun_tray_icon => [TrayIcon];
     enable_tun_mode => Tun;
-    enable_app_proxy_mode => [ClashConfig, AppProxy, TrayMenu, TrayTooltip, TrayIcon];
+    enable_app_proxy_mode => ([ClashConfig, AppProxy, TrayMenu, TrayTooltip, TrayIcon], AfterCommit [SyncFailoverWatchdog]);
     app_proxy_apps => [ClashConfig, AppProxy, TrayMenu, TrayTooltip, TrayIcon];
-    app_proxy_group => [ClashConfig];
+    app_proxy_group => ([ClashConfig], AfterCommit [SyncFailoverWatchdog]);
     app_proxy_direct_cn => ([ClashConfig], AfterCommit [FlushAppProxyDns]);
     app_proxy_bypass_domains => ([ClashConfig, AppProxy], AfterCommit [CloseBypassedConnections]);
     app_proxy_preserve_profile_rules => [ClashConfig];
+    app_proxy_failover_enabled => (AfterCommit SyncFailoverWatchdog);
+    app_proxy_failover_nodes => (AfterCommit SyncFailoverWatchdog);
+    app_proxy_failover_threshold_ms => (AfterCommit SyncFailoverWatchdog);
+    app_proxy_failover_interval_secs => (AfterCommit SyncFailoverWatchdog);
     enable_auto_launch => [Autostart];
     enable_silent_start => NoEffect;
     enable_system_proxy => [SystemProxy, TrayMenu, TrayTooltip, TrayIcon];
@@ -121,8 +126,8 @@ verge_registry! {
     auto_close_connection => NoEffect;
     auto_switch_selector_group => NoEffect;
     auto_check_update => NoEffect;
-    default_latency_test => NoEffect;
-    default_latency_timeout => NoEffect;
+    default_latency_test => (AfterCommit SyncFailoverWatchdog);
+    default_latency_timeout => (AfterCommit SyncFailoverWatchdog);
     enable_auto_delay_detection => NoEffect;
     auto_delay_detection_interval_minutes => NoEffect;
     enable_builtin_enhanced => NoEffect;

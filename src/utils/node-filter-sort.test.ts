@@ -3,10 +3,11 @@ import { describe, expect, test } from 'vitest'
 import {
   type OutboundNodeOption,
   filterAndSortOutboundNodes,
+  pickTopAvailablePoolCandidates,
 } from './node-filter-sort'
 
 const sampleNodes: OutboundNodeOption[] = [
-  { name: '⚡ 自动优选', delay: -1 },
+  { name: '⚡ 自动优选', delay: -1, isGroup: true },
   { name: '🇺🇸 美国·9929·电信联通', delay: 809 },
   { name: '🇩🇪 德国·CF-联通', delay: 455 },
   { name: '🇭🇰 香港·HKCLOUDEX·移动', delay: 131 },
@@ -52,6 +53,39 @@ describe('filterAndSortOutboundNodes', () => {
       '🇭🇰 香港·HKCLOUDEX·移动',
       '🇭🇰 香港·IPV6·超时',
       '🇭🇰 香港·IPV6·错误',
+    ])
+  })
+
+  test('filters onlyAvailable healthy concrete nodes and poolOnly subsets', () => {
+    const healthy = filterAndSortOutboundNodes(sampleNodes, '', true, 3000, {
+      onlyAvailable: true,
+    })
+    expect(healthy.map((n) => n.name)).toEqual([
+      '🇭🇰 香港·HKCLOUDEX·联通',
+      '🇭🇰 香港·HKCLOUDEX·移动',
+      '🇩🇪 德国·CF-联通',
+      '🇺🇸 美国·9929·电信联通',
+    ])
+
+    const poolSet = new Set(['🇺🇸 美国·9929·电信联通', '🇩🇪 德国·CF-联通'])
+    const inPool = filterAndSortOutboundNodes(sampleNodes, '', true, 3000, {
+      poolOnly: true,
+      poolSet,
+    })
+    expect(inPool.map((n) => n.name)).toEqual([
+      '🇩🇪 德国·CF-联通',
+      '🇺🇸 美国·9929·电信联通',
+    ])
+  })
+
+  test('picks top N fastest healthy concrete nodes excluding nested groups', () => {
+    const withFastGroup: OutboundNodeOption[] = [
+      { name: '🇯🇵 日本节点', delay: 50, isGroup: true },
+      ...sampleNodes,
+    ]
+    expect(pickTopAvailablePoolCandidates(withFastGroup, 2, 3000)).toEqual([
+      '🇭🇰 香港·HKCLOUDEX·联通',
+      '🇭🇰 香港·HKCLOUDEX·移动',
     ])
   })
 })

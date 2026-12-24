@@ -194,6 +194,11 @@ export const commands = {
     __TAURI_INVOKE<BackgroundDomainTrafficDrain>(
       'drain_background_domain_traffic',
     ),
+  getNodeFailoverStatus: () =>
+    __TAURI_INVOKE<NodeFailoverStatus_Serialize>('get_node_failover_status'),
+  triggerNodeFailoverNow: () =>
+    __TAURI_INVOKE<NodeFailoverStatus_Serialize>('trigger_node_failover_now'),
+  clearNodeFailoverLogs: () => __TAURI_INVOKE<null>('clear_node_failover_logs'),
 }
 
 /* Types */
@@ -387,6 +392,23 @@ export type FailedOperation =
   | 'systemProxyRestore'
   | 'systemProxyGuard'
 
+export type FailoverSwitchLogEntry = {
+  id: number
+  timestamp: number
+  group: string
+  fromNode: string
+  toNode: string
+  /**  `0` indicates timeout/unreachable. */
+  fromDelay: number
+  toDelay: number
+  /**  `"timeout" | "high_latency" | "not_in_pool" | "manual"` */
+  reason: string
+  /**  `"auto" | "manual"` */
+  trigger: string
+  thresholdMs: number
+  testedCount: number
+}
+
 /**  Define the `profiles.yaml` schema */
 export type IProfiles = IProfiles_Serialize | IProfiles_Deserialize
 
@@ -485,6 +507,10 @@ export type IVerge_Deserialize = {
   app_proxy_direct_cn?: boolean | null
   app_proxy_bypass_domains?: string[] | null
   app_proxy_preserve_profile_rules?: boolean | null
+  app_proxy_failover_enabled?: boolean | null
+  app_proxy_failover_nodes?: string[] | null
+  app_proxy_failover_threshold_ms?: number | null
+  app_proxy_failover_interval_secs?: number | null
   enable_auto_launch?: boolean | null
   enable_silent_start?: boolean | null
   enable_system_proxy?: boolean | null
@@ -582,6 +608,10 @@ export type IVerge_Serialize = {
   app_proxy_direct_cn?: boolean
   app_proxy_bypass_domains?: string[]
   app_proxy_preserve_profile_rules?: boolean
+  app_proxy_failover_enabled?: boolean
+  app_proxy_failover_nodes?: string[]
+  app_proxy_failover_threshold_ms?: number
+  app_proxy_failover_interval_secs?: number
   enable_auto_launch: boolean | null
   enable_silent_start: boolean | null
   enable_system_proxy: boolean | null
@@ -720,6 +750,44 @@ export type NetworkInterfaceView_Serialize = {
   name: string
   addr: InterfaceAddress[]
   mac_addr: string | null
+}
+
+export type NodeFailoverStatus =
+  | NodeFailoverStatus_Serialize
+  | NodeFailoverStatus_Deserialize
+
+export type NodeFailoverStatus_Deserialize = {
+  enabled: boolean
+  monitoring: boolean
+  scanning: boolean
+  targetGroup?: string | null
+  currentNode?: string | null
+  currentDelay?: number | null
+  lastCheckAt?: number | null
+  lastSwitchAt?: number | null
+  validPoolCount: number
+  totalPoolCount: number
+  thresholdMs: number
+  intervalSecs: number
+  logs: FailoverSwitchLogEntry[]
+  lastScanDelays: { [key in string]: number }
+}
+
+export type NodeFailoverStatus_Serialize = {
+  enabled: boolean
+  monitoring: boolean
+  scanning: boolean
+  targetGroup: string | null
+  currentNode: string | null
+  currentDelay: number | null
+  lastCheckAt: number | null
+  lastSwitchAt: number | null
+  validPoolCount: number
+  totalPoolCount: number
+  thresholdMs: number
+  intervalSecs: number
+  logs: FailoverSwitchLogEntry[]
+  lastScanDelays: { [key in string]: number }
 }
 
 export type NoticeStatus =

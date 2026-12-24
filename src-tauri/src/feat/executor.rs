@@ -248,6 +248,9 @@ pub(super) async fn apply(config_write: &MutexGuard<'_, ()>, patch: Patch<'_>, e
                             });
                         }
                     }
+                    AfterCommit::SyncFailoverWatchdog => {
+                        crate::core::node_failover::sync_from_verge(&verge.data_arc());
+                    }
                 }
             }
             announce(Refresh::Verge);

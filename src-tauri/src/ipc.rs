@@ -99,6 +99,9 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
             cmd::list_installed_apps,
             cmd::sync_app_proxy,
             cmd::drain_background_domain_traffic,
+            cmd::get_node_failover_status,
+            cmd::trigger_node_failover_now,
+            cmd::clear_node_failover_logs,
         ])
         .error_handling(tauri_specta::ErrorHandlingMode::Throw)
         .dangerously_cast_bigints_to_number()
