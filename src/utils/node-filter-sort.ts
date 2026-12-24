@@ -38,8 +38,10 @@ export function filterAndSortOutboundNodes(
     .filter(Boolean)
 
   const filtered = nodes.filter((node) => {
-    if (options?.poolOnly && options.poolSet && !options.poolSet.has(node.name)) {
-      return false
+    if (options?.poolOnly) {
+      if (node.isGroup || !options.poolSet || !options.poolSet.has(node.name)) {
+        return false
+      }
     }
     if (options?.onlyAvailable) {
       if (node.isGroup) return false
@@ -83,4 +85,15 @@ export function pickTopAvailablePoolCandidates(
     .sort((a, b) => compareByDelay(a.delay, b.delay, effectiveTimeout))
     .slice(0, limit)
     .map((node) => node.name)
+}
+
+/**
+ * Removes all node names contained in `targets` from `currentPool` while preserving order.
+ */
+export function removeNodesFromPool(
+  currentPool: readonly string[],
+  targets: ReadonlySet<string>,
+): string[] {
+  if (targets.size === 0 || currentPool.length === 0) return [...currentPool]
+  return currentPool.filter((name) => !targets.has(name))
 }

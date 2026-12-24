@@ -151,7 +151,8 @@ export interface TranslationResources {
           failoverLogTitle: string
           failoverNeedPoolNotice: string
           failoverPoolAddedNotice: string
-          failoverPoolClearedNotice: string
+          failoverPoolClearedCountNotice: string
+          failoverPoolFilteredClearedNotice: string
           failoverReasonHighLatency: string
           failoverReasonManual: string
           failoverReasonNotInPool: string
@@ -172,8 +173,11 @@ export interface TranslationResources {
           failoverTooltip: string
           failoverTriggerAuto: string
           failoverTriggerManual: string
+          failoverViewCheckedHint: string
           nodeAddTopToPool: string
+          nodeCheckedSummary: string
           nodeClearPool: string
+          nodeClearPoolTooltip: string
           nodeDelayError: string
           nodeDelayTimeout: string
           nodeFilterClear: string
@@ -193,6 +197,8 @@ export interface TranslationResources {
           nodeSortDelayActive: string
           nodeSortDelayTooltip: string
           nodeTestingDelay: string
+          nodeUncheckFiltered: string
+          nodeUncheckFilteredTooltip: string
           noNodes: string
           outboundAutoGroupHint: string
           outboundGlobalLabel: string

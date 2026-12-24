@@ -4,6 +4,7 @@ import {
   type OutboundNodeOption,
   filterAndSortOutboundNodes,
   pickTopAvailablePoolCandidates,
+  removeNodesFromPool,
 } from './node-filter-sort'
 
 const sampleNodes: OutboundNodeOption[] = [
@@ -78,6 +79,15 @@ describe('filterAndSortOutboundNodes', () => {
     ])
   })
 
+  test('poolOnly excludes nested groups even if present in poolSet', () => {
+    const poolSet = new Set(['⚡ 自动优选', '🇩🇪 德国·CF-联通'])
+    const inPool = filterAndSortOutboundNodes(sampleNodes, '', false, 3000, {
+      poolOnly: true,
+      poolSet,
+    })
+    expect(inPool.map((n) => n.name)).toEqual(['🇩🇪 德国·CF-联通'])
+  })
+
   test('picks top N fastest healthy concrete nodes excluding nested groups', () => {
     const withFastGroup: OutboundNodeOption[] = [
       { name: '🇯🇵 日本节点', delay: 50, isGroup: true },
@@ -87,5 +97,14 @@ describe('filterAndSortOutboundNodes', () => {
       '🇭🇰 香港·HKCLOUDEX·联通',
       '🇭🇰 香港·HKCLOUDEX·移动',
     ])
+  })
+
+  test('removeNodesFromPool removes only targeted nodes while preserving order', () => {
+    const pool = ['JP-1', 'JP-2', 'US-1', 'SG-1']
+    expect(removeNodesFromPool(pool, new Set(['JP-1', 'JP-2']))).toEqual([
+      'US-1',
+      'SG-1',
+    ])
+    expect(removeNodesFromPool(pool, new Set())).toEqual(pool)
   })
 })
