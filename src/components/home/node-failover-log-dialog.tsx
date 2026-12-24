@@ -77,11 +77,15 @@ export const NodeFailoverLogDialog = ({
             gap: 1,
           }}
         >
-          <Typography variant="h6">
+          <Typography variant="h6" component="span">
             {t('home.components.appProxyHome.failoverLogTitle')}
           </Typography>
           <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
-            <Tooltip title={t('settings.modals.appProxy.actions.refresh')}>
+            <Tooltip
+              title={t('settings.modals.appProxy.actions.refresh')}
+              placement="top"
+              disableInteractive
+            >
               <span>
                 <IconButton
                   size="small"
@@ -245,7 +249,9 @@ export const NodeFailoverLogDialog = ({
                         color:
                           entry.fromDelay === 0
                             ? 'error.main'
-                            : 'warning.main',
+                            : entry.fromDelay > entry.thresholdMs
+                              ? 'warning.main'
+                              : 'text.secondary',
                       }}
                     >
                       ({formatDelayBadge(entry.fromDelay)})

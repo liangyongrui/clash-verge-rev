@@ -401,28 +401,54 @@ export const AppProxyDomainCard = ({
                           {formatTraffic(total)}
                         </Typography>
 
-                        {covered ? (
-                          <CheckCircleOutlineRounded
-                            sx={{ fontSize: 16, color: 'success.main' }}
-                          />
-                        ) : routeKind !== 'direct' ? (
-                          <Tooltip
-                            title={t('connections.domainStats.addBypass')}
-                          >
-                            <span>
-                              <IconButton
-                                size="small"
-                                disabled={syncing}
-                                onClick={(e) =>
-                                  void handleTopDomainBypassClick(e, item)
-                                }
-                                sx={{ p: 0.25, color: 'success.main' }}
+                        <Box
+                          sx={{
+                            width: 22,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            flexShrink: 0,
+                          }}
+                        >
+                          {covered ? (
+                            <Tooltip
+                              title={t('connections.domainStats.bypassed')}
+                              placement="top"
+                              disableInteractive
+                            >
+                              <span
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                }}
                               >
-                                <AltRouteRounded sx={{ fontSize: 15 }} />
-                              </IconButton>
-                            </span>
-                          </Tooltip>
-                        ) : null}
+                                <CheckCircleOutlineRounded
+                                  sx={{ fontSize: 16, color: 'success.main' }}
+                                />
+                              </span>
+                            </Tooltip>
+                          ) : routeKind !== 'direct' ? (
+                            <Tooltip
+                              open={bypassMenu ? false : undefined}
+                              title={t('connections.domainStats.addBypass')}
+                              placement="top"
+                              disableInteractive
+                            >
+                              <span>
+                                <IconButton
+                                  size="small"
+                                  disabled={syncing}
+                                  onClick={(e) =>
+                                    void handleTopDomainBypassClick(e, item)
+                                  }
+                                  sx={{ p: 0.25, color: 'success.main' }}
+                                >
+                                  <AltRouteRounded sx={{ fontSize: 15 }} />
+                                </IconButton>
+                              </span>
+                            </Tooltip>
+                          ) : null}
+                        </Box>
                       </Stack>
                     </Box>
 
@@ -451,6 +477,13 @@ export const AppProxyDomainCard = ({
         anchorEl={bypassMenu?.anchorEl ?? null}
         open={Boolean(bypassMenu)}
         onClose={() => setBypassMenu(null)}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+        transformOrigin={{ vertical: 'top', horizontal: 'right' }}
+        slotProps={{
+          paper: {
+            sx: { mt: 0.5 },
+          },
+        }}
       >
         {bypassMenu && (
           <MenuItem

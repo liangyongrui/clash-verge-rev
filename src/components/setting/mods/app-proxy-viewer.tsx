@@ -405,7 +405,7 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
             gap: 1,
           }}
         >
-          <Typography variant="h6">
+          <Typography variant="h6" component="span">
             {t('settings.modals.appProxy.title')}
           </Typography>
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
@@ -416,7 +416,11 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
               variant={status?.running ? 'filled' : 'outlined'}
             />
             {verge?.enable_app_proxy_mode && (
-              <Tooltip title={t('settings.modals.appProxy.actions.resync')}>
+              <Tooltip
+                title={t('settings.modals.appProxy.actions.resync')}
+                placement="top"
+                disableInteractive
+              >
                 <span>
                   <IconButton
                     size="small"
@@ -428,7 +432,11 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
                 </span>
               </Tooltip>
             )}
-            <Tooltip title={t('settings.modals.appProxy.actions.refresh')}>
+            <Tooltip
+              title={t('settings.modals.appProxy.actions.refresh')}
+              placement="top"
+              disableInteractive
+            >
               <span>
                 <IconButton
                   size="small"
@@ -506,6 +514,13 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
             label={t('settings.modals.appProxy.fields.proxyGroup')}
             value={selectedGroup}
             onChange={(e) => setSelectedGroup(e.target.value)}
+            MenuProps={{
+              slotProps: {
+                paper: {
+                  sx: { maxHeight: 320 },
+                },
+              },
+            }}
           >
             <MenuItem value="">
               {t('settings.modals.appProxy.fields.autoProxyGroup')}
@@ -583,7 +598,11 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
             )}
           />
 
-          <Tooltip title={t('settings.modals.appProxy.actions.add')}>
+          <Tooltip
+            title={t('settings.modals.appProxy.actions.add')}
+            placement="top"
+            disableInteractive
+          >
             <span>
               <IconButton
                 color="primary"
@@ -595,7 +614,11 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
             </span>
           </Tooltip>
 
-          <Tooltip title={t('settings.modals.appProxy.actions.pickApp')}>
+          <Tooltip
+            title={t('settings.modals.appProxy.actions.pickApp')}
+            placement="top"
+            disableInteractive
+          >
             <Button
               variant="outlined"
               size="small"
@@ -706,8 +729,12 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
               mb: 1,
             }}
           >
-            <Tooltip title={t('home.components.appProxyHome.directCnTooltip')}>
-              <Typography variant="subtitle2">
+            <Tooltip
+              title={t('home.components.appProxyHome.directCnTooltip')}
+              placement="top"
+              disableInteractive
+            >
+              <Typography variant="subtitle2" sx={{ cursor: 'help' }}>
                 {t('settings.modals.appProxy.fields.directCn')}
               </Typography>
             </Tooltip>
@@ -731,8 +758,10 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
               title={t(
                 'home.components.appProxyHome.preserveProfileRulesTooltip',
               )}
+              placement="top"
+              disableInteractive
             >
-              <Typography variant="subtitle2">
+              <Typography variant="subtitle2" sx={{ cursor: 'help' }}>
                 {t('settings.modals.appProxy.fields.preserveProfileRules')}
               </Typography>
             </Tooltip>
@@ -775,7 +804,11 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
                 }
               }}
             />
-            <Tooltip title={t('settings.modals.appProxy.actions.add')}>
+            <Tooltip
+              title={t('settings.modals.appProxy.actions.add')}
+              placement="top"
+              disableInteractive
+            >
               <span>
                 <IconButton
                   color="primary"

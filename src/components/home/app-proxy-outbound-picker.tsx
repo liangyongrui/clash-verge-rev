@@ -135,6 +135,7 @@ export const AppProxyOutboundPicker = ({
   const [nodePickerAnchor, setNodePickerAnchor] = useState<HTMLElement | null>(
     null,
   )
+  const [thresholdMenuOpen, setThresholdMenuOpen] = useState(false)
   const [nodeKeyword, setNodeKeyword] = useState('')
   const [sortNodesByDelay, setSortNodesByDelay] = useState(false)
   const [onlyAvailable, setOnlyAvailable] = useState(false)
@@ -502,14 +503,28 @@ export const AppProxyOutboundPicker = ({
     : failoverEnabled
       ? validPoolInGroup.length === 0
         ? t('home.components.appProxyHome.failoverStatusNeedNodes')
-        : t('home.components.appProxyHome.failoverStatusMonitoring', {
-            valid: validPoolInGroup.length,
-          })
+        : proxyActive
+          ? t('home.components.appProxyHome.failoverStatusMonitoring', {
+              valid: validPoolInGroup.length,
+            })
+          : t('home.components.appProxyHome.failoverStatusStandby', {
+              valid: validPoolInGroup.length,
+            })
       : validPoolInGroup.length > 0
         ? t('home.components.appProxyHome.failoverStatusOff', {
             count: validPoolInGroup.length,
           })
         : t('home.components.appProxyHome.failoverStatusEmpty')
+
+  const failoverStatusColor = isScanningNow
+    ? 'info.main'
+    : failoverEnabled
+      ? validPoolInGroup.length === 0
+        ? 'warning.main'
+        : proxyActive
+          ? 'success.main'
+          : 'text.secondary'
+      : 'text.secondary'
 
   return (
     <Box>
@@ -542,27 +557,55 @@ export const AppProxyOutboundPicker = ({
               value={activeGroup?.name ?? ''}
               onChange={(e) => {
                 setNodeKeyword('')
+                setPoolOnly(false)
                 void onGroupChange(e.target.value)
+              }}
+              MenuProps={{
+                anchorOrigin: { vertical: 'bottom', horizontal: 'right' },
+                transformOrigin: { vertical: 'top', horizontal: 'right' },
+                slotProps: {
+                  paper: {
+                    sx: { mt: 0.5, maxHeight: 320, maxWidth: 280 },
+                  },
+                },
               }}
               sx={{
                 fontSize: 12,
                 color: 'text.secondary',
-                '& .MuiSelect-select': { py: 0, pr: '20px !important' },
+                maxWidth: 185,
+                borderRadius: 1,
+                px: 0.5,
+                '&:hover': {
+                  bgcolor: 'action.hover',
+                  color: 'text.primary',
+                },
+                '& .MuiSelect-select': {
+                  py: 0.15,
+                  pr: '20px !important',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                },
               }}
             >
               {groupOptions.map((group) => (
                 <MenuItem key={group.name} value={group.name}>
-                  <Typography variant="caption">{group.name}</Typography>
+                  <Typography variant="caption" noWrap>
+                    {group.name}
+                  </Typography>
                 </MenuItem>
               ))}
             </Select>
           ) : activeGroup ? (
-            <Typography variant="caption" color="text.secondary">
+            <Typography variant="caption" color="text.secondary" noWrap>
               {activeGroup.name}
             </Typography>
           ) : null}
 
-          <Tooltip title={t('home.components.appProxyHome.testDelay')}>
+          <Tooltip
+            title={t('home.components.appProxyHome.testDelay')}
+            placement="top"
+            disableInteractive
+          >
             <span>
               <IconButton
                 size="small"
@@ -584,6 +627,9 @@ export const AppProxyOutboundPicker = ({
       </Box>
 
       <Tooltip
+        open={isOpen ? false : undefined}
+        placement="top"
+        disableInteractive
         title={
           effectiveGroup && !isSelectableGroup
             ? t('home.components.appProxyHome.outboundAutoGroupHint')
@@ -696,46 +742,50 @@ export const AppProxyOutboundPicker = ({
         <Box
           sx={{
             mt: 1,
-            px: 1,
-            py: 0.75,
-            borderRadius: 1,
+            px: 1.15,
+            py: 0.8,
+            borderRadius: 1.25,
             border: 1,
             borderColor: failoverEnabled
               ? alpha(
-                  validPoolInGroup.length > 0
-                    ? theme.palette.success.main
-                    : theme.palette.warning.main,
-                  0.35,
+                  validPoolInGroup.length === 0
+                    ? theme.palette.warning.main
+                    : proxyActive
+                      ? theme.palette.success.main
+                      : theme.palette.text.primary,
+                  validPoolInGroup.length > 0 && !proxyActive ? 0.16 : 0.35,
                 )
               : 'divider',
             bgcolor: failoverEnabled
               ? alpha(
-                  validPoolInGroup.length > 0
-                    ? theme.palette.success.main
-                    : theme.palette.warning.main,
-                  isDark ? 0.08 : 0.05,
+                  validPoolInGroup.length === 0
+                    ? theme.palette.warning.main
+                    : proxyActive
+                      ? theme.palette.success.main
+                      : theme.palette.text.primary,
+                  isDark ? 0.08 : 0.045,
                 )
               : isDark
                 ? alpha('#ffffff', 0.02)
                 : alpha('#000000', 0.015),
             display: 'flex',
             flexDirection: 'column',
-            gap: 0.5,
+            gap: 0.65,
           }}
         >
+          {/* Row 1: Toggle + Title on left, full status text on right */}
           <Box
             sx={{
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
-              gap: 0.75,
-              flexWrap: 'wrap',
+              gap: 1,
             }}
           >
             <Stack
               direction="row"
               spacing={0.75}
-              sx={{ alignItems: 'center', minWidth: 0, flex: 1 }}
+              sx={{ alignItems: 'center', flexShrink: 0 }}
             >
               <Switch
                 size="small"
@@ -745,41 +795,66 @@ export const AppProxyOutboundPicker = ({
               />
               <Tooltip
                 title={t('home.components.appProxyHome.failoverTooltip')}
+                placement="top"
+                disableInteractive
               >
                 <Typography
                   variant="caption"
                   noWrap
-                  sx={{ fontWeight: 500, cursor: 'help' }}
+                  sx={{ fontWeight: 600, cursor: 'help' }}
                 >
                   {t('home.components.appProxyHome.failoverLabel')}
                 </Typography>
               </Tooltip>
-              <Typography
-                variant="caption"
-                noWrap
-                title={failoverSubLabel}
-                sx={{
-                  color: isScanningNow
-                    ? 'info.main'
-                    : failoverEnabled
-                      ? validPoolInGroup.length > 0
-                        ? 'success.main'
-                        : 'warning.main'
-                      : 'text.secondary',
-                  minWidth: 0,
-                  flex: 1,
-                }}
-              >
-                {failoverSubLabel}
-              </Typography>
             </Stack>
 
+            <Typography
+              variant="caption"
+              noWrap
+              title={failoverSubLabel}
+              sx={{
+                color: failoverStatusColor,
+                fontWeight:
+                  isScanningNow || (failoverEnabled && proxyActive) ? 500 : 400,
+                minWidth: 0,
+                textAlign: 'right',
+              }}
+            >
+              {failoverSubLabel}
+            </Typography>
+          </Box>
+
+          {/* Row 2: Threshold selector on left, manual scan & switch logs on right */}
+          <Box
+            sx={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 0.75,
+              flexWrap: 'wrap',
+              pt: 0.5,
+              borderTop: 1,
+              borderColor: isDark
+                ? alpha('#ffffff', 0.06)
+                : alpha('#000000', 0.06),
+            }}
+          >
             <Stack
               direction="row"
-              spacing={0.5}
+              spacing={0.6}
               sx={{ alignItems: 'center', flexShrink: 0 }}
             >
+              <Typography
+                variant="caption"
+                color="text.secondary"
+                sx={{ fontSize: 11, userSelect: 'none' }}
+              >
+                {t('home.components.appProxyHome.failoverThresholdLabel')}
+              </Typography>
               <Tooltip
+                open={thresholdMenuOpen ? false : undefined}
+                placement="top"
+                disableInteractive
                 title={t(
                   'home.components.appProxyHome.failoverThresholdTooltip',
                 )}
@@ -789,19 +864,50 @@ export const AppProxyOutboundPicker = ({
                   disableUnderline
                   size="small"
                   disabled={syncing}
+                  open={thresholdMenuOpen}
+                  onOpen={() => setThresholdMenuOpen(true)}
+                  onClose={() => setThresholdMenuOpen(false)}
                   value={failoverThresholdMs}
                   onChange={(e) =>
                     void handleThresholdChange(Number(e.target.value))
                   }
+                  MenuProps={{
+                    anchorOrigin: { vertical: 'bottom', horizontal: 'left' },
+                    transformOrigin: { vertical: 'top', horizontal: 'left' },
+                    slotProps: {
+                      paper: {
+                        sx: { mt: 0.5, minWidth: 96 },
+                      },
+                    },
+                  }}
                   sx={{
                     fontSize: 11.5,
                     fontFamily: 'monospace',
-                    color: 'text.secondary',
-                    '& .MuiSelect-select': { py: 0, pr: '18px !important' },
+                    color: 'text.primary',
+                    borderRadius: 1,
+                    border: 1,
+                    borderColor: thresholdMenuOpen ? 'primary.main' : 'divider',
+                    bgcolor: isDark
+                      ? alpha('#ffffff', 0.04)
+                      : alpha('#000000', 0.03),
+                    px: 0.75,
+                    '&:hover': {
+                      borderColor: thresholdMenuOpen
+                        ? 'primary.main'
+                        : 'text.secondary',
+                    },
+                    '& .MuiSelect-select': {
+                      py: 0.15,
+                      pr: '20px !important',
+                    },
+                    '& .MuiSelect-icon': {
+                      fontSize: 16,
+                      right: 2,
+                    },
                   }}
                 >
                   {thresholdOptions.map((ms) => (
-                    <MenuItem key={ms} value={ms}>
+                    <MenuItem key={ms} value={ms} dense>
                       <Typography
                         variant="caption"
                         sx={{ fontFamily: 'monospace' }}
@@ -812,31 +918,47 @@ export const AppProxyOutboundPicker = ({
                   ))}
                 </Select>
               </Tooltip>
+            </Stack>
 
+            <Stack
+              direction="row"
+              spacing={0.5}
+              sx={{ alignItems: 'center', flexShrink: 0 }}
+            >
               <Tooltip
                 title={t('home.components.appProxyHome.failoverScanNow')}
+                placement="top"
+                disableInteractive
               >
                 <span>
-                  <IconButton
+                  <Button
                     size="small"
+                    variant="text"
                     disabled={isScanningNow || validPoolInGroup.length === 0}
+                    startIcon={
+                      isScanningNow ? (
+                        <CircularProgress size={12} />
+                      ) : (
+                        <BoltRounded sx={{ fontSize: 14 }} />
+                      )
+                    }
                     onClick={() => void handleScanFailoverNow()}
-                    sx={{ p: 0.35 }}
+                    sx={{
+                      minWidth: 'fit-content',
+                      px: 0.6,
+                      py: 0.1,
+                      fontSize: 11.5,
+                      lineHeight: 1.5,
+                      textTransform: 'none',
+                      color:
+                        validPoolInGroup.length > 0
+                          ? readablePrimary
+                          : 'text.disabled',
+                      '& .MuiButton-startIcon': { mr: 0.35 },
+                    }}
                   >
-                    {isScanningNow ? (
-                      <CircularProgress size={13} />
-                    ) : (
-                      <BoltRounded
-                        sx={{
-                          fontSize: 15,
-                          color:
-                            validPoolInGroup.length > 0
-                              ? readablePrimary
-                              : 'text.disabled',
-                        }}
-                      />
-                    )}
-                  </IconButton>
+                    {t('home.components.appProxyHome.failoverScanShort')}
+                  </Button>
                 </span>
               </Tooltip>
 
@@ -850,12 +972,16 @@ export const AppProxyOutboundPicker = ({
                 }}
                 sx={{
                   minWidth: 'fit-content',
-                  px: 0.5,
-                  py: 0,
+                  px: 0.6,
+                  py: 0.1,
                   fontSize: 11.5,
                   lineHeight: 1.5,
                   textTransform: 'none',
-                  color: failoverLogs.length > 0 ? readablePrimary : 'text.secondary',
+                  color:
+                    failoverLogs.length > 0
+                      ? readablePrimary
+                      : 'text.secondary',
+                  '& .MuiButton-startIcon': { mr: 0.35 },
                 }}
               >
                 {failoverLogs.length > 0
@@ -883,6 +1009,11 @@ export const AppProxyOutboundPicker = ({
                 color: 'text.secondary',
                 fontSize: 11,
                 cursor: 'pointer',
+                pt: 0.35,
+                borderTop: 1,
+                borderColor: isDark
+                  ? alpha('#ffffff', 0.06)
+                  : alpha('#000000', 0.06),
                 '&:hover': { color: 'text.primary' },
               }}
             >
@@ -915,6 +1046,7 @@ export const AppProxyOutboundPicker = ({
               mt: 0.5,
               width: Math.max(nodePickerAnchor?.offsetWidth ?? 0, 380),
               maxWidth: 'calc(100vw - 32px)',
+              maxHeight: 'calc(100vh - 32px)',
               border: 1,
               borderColor: isDark
                 ? alpha('#ffffff', 0.16)
@@ -1002,6 +1134,8 @@ export const AppProxyOutboundPicker = ({
             />
 
             <Tooltip
+              placement="top"
+              disableInteractive
               title={
                 sortNodesByDelay
                   ? t('home.components.appProxyHome.nodeSortDefaultTooltip')
@@ -1026,7 +1160,11 @@ export const AppProxyOutboundPicker = ({
               </Button>
             </Tooltip>
 
-            <Tooltip title={t('home.components.appProxyHome.testDelay')}>
+            <Tooltip
+              title={t('home.components.appProxyHome.testDelay')}
+              placement="top"
+              disableInteractive
+            >
               <span>
                 <IconButton
                   size="small"
@@ -1065,16 +1203,22 @@ export const AppProxyOutboundPicker = ({
               onClick={() => setOnlyAvailable((prev) => !prev)}
               sx={{ height: 22, fontSize: 11 }}
             />
-            <Chip
-              size="small"
-              label={t('home.components.appProxyHome.nodePoolFilter', {
-                count: validPoolInGroup.length,
-              })}
-              color={poolOnly ? 'primary' : 'default'}
-              variant={poolOnly ? 'filled' : 'outlined'}
-              onClick={() => setPoolOnly((prev) => !prev)}
-              sx={{ height: 22, fontSize: 11 }}
-            />
+            <Tooltip
+              title={t('home.components.appProxyHome.nodePoolChipTooltip')}
+              placement="top"
+              disableInteractive
+            >
+              <Chip
+                size="small"
+                label={t('home.components.appProxyHome.nodePoolFilter', {
+                  count: validPoolInGroup.length,
+                })}
+                color={poolOnly ? 'primary' : 'default'}
+                variant={poolOnly ? 'filled' : 'outlined'}
+                onClick={() => setPoolOnly((prev) => !prev)}
+                sx={{ height: 22, fontSize: 11 }}
+              />
+            </Tooltip>
             {quickRegions.map((region) => {
               const activeRegion = nodeKeyword.trim() === region
               return (
@@ -1098,6 +1242,8 @@ export const AppProxyOutboundPicker = ({
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              rowGap: 0.25,
               gap: 1,
               px: 0.25,
             }}
@@ -1203,6 +1349,8 @@ export const AppProxyOutboundPicker = ({
           <MenuList
             dense
             sx={{
+              flex: 1,
+              minHeight: 0,
               maxHeight: 360,
               overflowY: 'auto',
               py: 0.5,
@@ -1261,23 +1409,25 @@ export const AppProxyOutboundPicker = ({
                       }}
                     >
                       {!node.isGroup ? (
-                        <Tooltip
-                          title={t(
-                            'home.components.appProxyHome.nodePoolToggleTooltip',
-                          )}
-                        >
-                          <Checkbox
-                            size="small"
-                            checked={inPool}
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              void handleTogglePoolNode(node.name)
-                            }}
-                            sx={{ p: 0.25, flexShrink: 0 }}
-                          />
-                        </Tooltip>
+                        <Checkbox
+                          size="small"
+                          checked={inPool}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={() => void handleTogglePoolNode(node.name)}
+                          slotProps={{
+                            input: {
+                              'aria-label': t(
+                                'home.components.appProxyHome.nodePoolToggleTooltip',
+                              ),
+                            },
+                          }}
+                          sx={{ p: 0.35, ml: -0.25, flexShrink: 0 }}
+                        />
                       ) : (
                         <Tooltip
+                          placement="top"
+                          disableInteractive
+                          enterDelay={400}
                           title={t(
                             'home.components.appProxyHome.nodePoolGroupUnsupported',
                           )}

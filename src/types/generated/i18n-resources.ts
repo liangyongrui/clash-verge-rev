@@ -159,12 +159,15 @@ export interface TranslationResources {
           failoverRecentSwitch: string
           failoverScanKept: string
           failoverScanNow: string
+          failoverScanShort: string
           failoverScanSwitched: string
           failoverStatusEmpty: string
           failoverStatusMonitoring: string
           failoverStatusNeedNodes: string
           failoverStatusOff: string
           failoverStatusScanning: string
+          failoverStatusStandby: string
+          failoverThresholdLabel: string
           failoverThresholdTooltip: string
           failoverTooltip: string
           failoverTriggerAuto: string
@@ -180,6 +183,7 @@ export interface TranslationResources {
           nodeFilterTotalCount: string
           nodeGroupBadge: string
           nodeOnlyAvailable: string
+          nodePoolChipTooltip: string
           nodePoolFilter: string
           nodePoolGroupUnsupported: string
           nodePoolToggleTooltip: string
@@ -217,6 +221,7 @@ export interface TranslationResources {
           tunModeDirect: string
           tunModeGlobal: string
           tunModeRule: string
+          tunModeSwitchTooltip: string
           viewAllDomains: string
         }
         clashInfo: {

@@ -295,6 +295,7 @@ export const DailyTrafficChart = ({
               title={tooltipContent}
               arrow
               placement="top"
+              disableInteractive
             >
               <Box
                 role="button"

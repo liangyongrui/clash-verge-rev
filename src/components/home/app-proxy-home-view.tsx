@@ -8,6 +8,7 @@ import {
   RouterRounded,
   ShieldOutlined,
   SpeedOutlined,
+  SwapHorizRounded,
   SyncRounded,
 } from '@mui/icons-material'
 import {
@@ -669,6 +670,8 @@ export const AppProxyHomeView = ({
                   action={
                     <Tooltip
                       title={t('settings.modals.appProxy.actions.refresh')}
+                      placement="top"
+                      disableInteractive
                     >
                       <span>
                         <IconButton
@@ -763,6 +766,8 @@ export const AppProxyHomeView = ({
                     {enabled && (
                       <Tooltip
                         title={t('home.components.appProxyHome.resyncEngine')}
+                        placement="top"
+                        disableInteractive
                       >
                         <span>
                           <IconButton
@@ -783,6 +788,8 @@ export const AppProxyHomeView = ({
                     )}
                     <Tooltip
                       title={t('settings.modals.appProxy.actions.refresh')}
+                      placement="top"
+                      disableInteractive
                     >
                       <span>
                         <IconButton
@@ -838,6 +845,8 @@ export const AppProxyHomeView = ({
             >
               <Tooltip
                 title={t('home.components.appProxyHome.tunFallbackTooltip')}
+                placement="top"
+                disableInteractive
               >
                 <Box
                   sx={{
@@ -860,6 +869,7 @@ export const AppProxyHomeView = ({
                     sx={{
                       fontWeight: tunEnabled ? 600 : 500,
                       color: tunEnabled ? 'warning.main' : 'text.secondary',
+                      cursor: 'help',
                     }}
                   >
                     {t('home.components.appProxyHome.tunFallbackLabel')}
@@ -873,23 +883,36 @@ export const AppProxyHomeView = ({
                 sx={{ alignItems: 'center', flexShrink: 0 }}
               >
                 {tunEnabled && (
-                  <Chip
-                    size="small"
-                    clickable
-                    onClick={() =>
-                      void handleSwitchTunMode(
-                        clashMode === 'global' ? 'rule' : 'global',
-                      )
-                    }
-                    label={tunModeLabel}
-                    sx={{
-                      height: 20,
-                      fontSize: 11,
-                      bgcolor: alpha(theme.palette.warning.main, 0.14),
-                      color: 'warning.main',
-                      fontWeight: 600,
-                    }}
-                  />
+                  <Tooltip
+                    title={t(
+                      'home.components.appProxyHome.tunModeSwitchTooltip',
+                    )}
+                    placement="top"
+                    disableInteractive
+                  >
+                    <Chip
+                      size="small"
+                      clickable
+                      icon={
+                        <SwapHorizRounded
+                          sx={{ fontSize: 13, color: 'inherit !important' }}
+                        />
+                      }
+                      onClick={() =>
+                        void handleSwitchTunMode(
+                          clashMode === 'global' ? 'rule' : 'global',
+                        )
+                      }
+                      label={tunModeLabel}
+                      sx={{
+                        height: 22,
+                        fontSize: 11,
+                        bgcolor: alpha(theme.palette.warning.main, 0.14),
+                        color: 'warning.main',
+                        fontWeight: 600,
+                      }}
+                    />
+                  </Tooltip>
                 )}
                 <Switch
                   size="small"
@@ -995,7 +1018,11 @@ export const AppProxyHomeView = ({
                 )}
               />
 
-              <Tooltip title={t('settings.modals.appProxy.actions.add')}>
+              <Tooltip
+                title={t('settings.modals.appProxy.actions.add')}
+                placement="top"
+                disableInteractive
+              >
                 <span>
                   <IconButton
                     color="primary"
@@ -1089,7 +1116,11 @@ export const AppProxyHomeView = ({
                           >
                             {formatAppDisplayName(appPath)}
                           </Typography>
-                          <Tooltip title={appPath} placement="bottom-start">
+                          <Tooltip
+                            title={appPath}
+                            placement="top-start"
+                            disableInteractive
+                          >
                             <Typography
                               variant="caption"
                               color="text.secondary"
@@ -1169,6 +1200,8 @@ export const AppProxyHomeView = ({
                   title={t(
                     'home.components.appProxyHome.preserveProfileRulesTooltip',
                   )}
+                  placement="top"
+                  disableInteractive
                 >
                   <Stack
                     direction="row"
@@ -1178,7 +1211,11 @@ export const AppProxyHomeView = ({
                     <Typography
                       variant="body2"
                       color="text.secondary"
-                      sx={{ fontSize: 12.5, userSelect: 'none' }}
+                      sx={{
+                        fontSize: 12.5,
+                        userSelect: 'none',
+                        cursor: 'help',
+                      }}
                     >
                       {t(
                         'home.components.appProxyHome.preserveProfileRulesLabel',
@@ -1196,6 +1233,8 @@ export const AppProxyHomeView = ({
                 </Tooltip>
                 <Tooltip
                   title={t('home.components.appProxyHome.directCnTooltip')}
+                  placement="top"
+                  disableInteractive
                 >
                   <Stack
                     direction="row"
@@ -1205,7 +1244,11 @@ export const AppProxyHomeView = ({
                     <Typography
                       variant="body2"
                       color="text.secondary"
-                      sx={{ fontSize: 12.5, userSelect: 'none' }}
+                      sx={{
+                        fontSize: 12.5,
+                        userSelect: 'none',
+                        cursor: 'help',
+                      }}
                     >
                       {t('home.components.appProxyHome.directCnLabel')}
                     </Typography>
@@ -1242,7 +1285,11 @@ export const AppProxyHomeView = ({
                 }}
               />
 
-              <Tooltip title={t('settings.modals.appProxy.actions.add')}>
+              <Tooltip
+                title={t('settings.modals.appProxy.actions.add')}
+                placement="top"
+                disableInteractive
+              >
                 <span>
                   <IconButton
                     color="primary"

@@ -360,6 +360,12 @@ export const DomainTrafficPanel = ({
             <BaseStyledSelect
               value={routeFilter}
               onChange={(e) => setRouteFilter(e.target.value as RouteFilter)}
+              sx={{ width: 'auto', minWidth: 112, mr: 0 }}
+              MenuProps={{
+                anchorOrigin: { vertical: 'bottom', horizontal: 'left' },
+                transformOrigin: { vertical: 'top', horizontal: 'left' },
+                slotProps: { paper: { sx: { mt: 0.5 } } },
+              }}
             >
               <MenuItem value="all">
                 <span style={{ fontSize: 13 }}>
@@ -381,6 +387,12 @@ export const DomainTrafficPanel = ({
             <BaseStyledSelect
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as SortKey)}
+              sx={{ width: 'auto', minWidth: 112, mr: 0 }}
+              MenuProps={{
+                anchorOrigin: { vertical: 'bottom', horizontal: 'left' },
+                transformOrigin: { vertical: 'top', horizontal: 'left' },
+                slotProps: { paper: { sx: { mt: 0.5 } } },
+              }}
             >
               <MenuItem value="total">
                 <span style={{ fontSize: 13 }}>
@@ -679,6 +691,8 @@ export const DomainTrafficPanel = ({
                         height: 20,
                         fontSize: 11,
                         maxWidth: 260,
+                        minWidth: 0,
+                        flexShrink: 1,
                         bgcolor: alpha(routeColor, isDark ? 0.18 : 0.12),
                         color: routeTextColor,
                         fontWeight: 500,
@@ -690,7 +704,11 @@ export const DomainTrafficPanel = ({
                       spacing={1.5}
                       sx={{ alignItems: 'center', flexShrink: 0 }}
                     >
-                      <Tooltip title={t('shared.labels.uploaded')}>
+                      <Tooltip
+                        title={t('shared.labels.uploaded')}
+                        placement="top"
+                        disableInteractive
+                      >
                         <Stack
                           direction="row"
                           spacing={0.25}
@@ -709,7 +727,11 @@ export const DomainTrafficPanel = ({
                         </Stack>
                       </Tooltip>
 
-                      <Tooltip title={t('shared.labels.downloaded')}>
+                      <Tooltip
+                        title={t('shared.labels.downloaded')}
+                        placement="top"
+                        disableInteractive
+                      >
                         <Stack
                           direction="row"
                           spacing={0.25}
@@ -764,6 +786,9 @@ export const DomainTrafficPanel = ({
         anchorEl={resetMenuAnchor}
         open={Boolean(resetMenuAnchor)}
         onClose={() => setResetMenuAnchor(null)}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+        transformOrigin={{ vertical: 'top', horizontal: 'right' }}
+        slotProps={{ paper: { sx: { mt: 0.5 } } }}
       >
         {selectedDate && (
           <MenuItem
@@ -829,6 +854,9 @@ export const DomainTrafficPanel = ({
         anchorEl={bypassMenu?.anchorEl ?? null}
         open={Boolean(bypassMenu)}
         onClose={() => setBypassMenu(null)}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+        transformOrigin={{ vertical: 'top', horizontal: 'right' }}
+        slotProps={{ paper: { sx: { mt: 0.5 } } }}
       >
         {bypassMenu && (
           <MenuItem
