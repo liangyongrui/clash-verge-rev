@@ -179,14 +179,14 @@ export const AppProxyHomeView = ({
     }
   }, [enabled, refreshStatus])
 
-  // Poll every 5s only while the page is visible and App Proxy is enabled.
+  // Poll every 5s only while the page is visible, App Proxy is enabled, and no sync is in flight.
   useEffect(() => {
-    if (!pageVisible || !enabled) return
+    if (!pageVisible || !enabled || syncing) return
     const timer = window.setInterval(() => {
       void refreshStatus()
     }, 5000)
     return () => window.clearInterval(timer)
-  }, [enabled, pageVisible, refreshStatus])
+  }, [enabled, pageVisible, refreshStatus, syncing])
 
   const selectableGroups = useMemo(() => {
     if (!proxyView?.groups) return []

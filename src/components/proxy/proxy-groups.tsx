@@ -32,6 +32,7 @@ import {
 } from '@/types/proxy-view'
 import { isInternalAppProxyGroup } from '@/utils/app-proxy-bypass'
 import { debugLog } from '@/utils/debug'
+import { DEFAULT_DELAY_TIMEOUT } from '@/utils/delay'
 
 import type { ProxyChainItem } from './proxy-chain-model'
 import { ProxyEmptyState } from './proxy-empty-state'
@@ -130,7 +131,7 @@ function useProxyRenderState(
     [onProxies, setListHeadState],
   )
 
-  const timeout = verge?.default_latency_timeout || 10000
+  const timeout = verge?.default_latency_timeout || DEFAULT_DELAY_TIMEOUT
 
   const handleCheckAll = useStableCallback(
     useLockFn(async (groupName: string) => {

@@ -15,6 +15,7 @@ import { BaseDialog, DialogRef, Switch, TooltipIcon } from '@/components/base'
 import { useVerge } from '@/hooks/use-verge'
 import { showNotice } from '@/services/notice-service'
 import { AUTO_UPDATE_DISABLED } from '@/services/update'
+import { DEFAULT_DELAY_TEST_URL, DEFAULT_DELAY_TIMEOUT } from '@/utils/delay'
 
 import { useSettingDialog } from '../settings-search-context'
 
@@ -48,7 +49,8 @@ const buildInitialValues = (verge?: IVergeConfig | null) => ({
     verge?.auto_delay_detection_interval_minutes ?? 5,
   defaultLatencyTest: verge?.default_latency_test || '',
   autoLogClean: verge?.auto_log_clean || 0,
-  defaultLatencyTimeout: verge?.default_latency_timeout || 10000,
+  defaultLatencyTimeout:
+    verge?.default_latency_timeout || DEFAULT_DELAY_TIMEOUT,
 })
 
 export const MiscViewer = forwardRef<DialogRef>((props, ref) => {
@@ -465,7 +467,7 @@ export const MiscViewer = forwardRef<DialogRef>((props, ref) => {
             spellCheck="false"
             sx={{ width: 250, marginLeft: 'auto' }}
             value={values.defaultLatencyTest}
-            placeholder="http://cp.cloudflare.com/generate_204"
+            placeholder={DEFAULT_DELAY_TEST_URL}
             onChange={(e) =>
               setValues((v) => ({ ...v, defaultLatencyTest: e.target.value }))
             }
@@ -488,7 +490,7 @@ export const MiscViewer = forwardRef<DialogRef>((props, ref) => {
             spellCheck="false"
             sx={{ width: 250 }}
             value={values.defaultLatencyTimeout}
-            placeholder="10000"
+            placeholder={String(DEFAULT_DELAY_TIMEOUT)}
             onChange={(e) =>
               setValues((v) => ({
                 ...v,

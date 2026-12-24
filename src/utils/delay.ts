@@ -1,6 +1,8 @@
 /** Normalizes latency values and the core's non-measurement sentinels. */
 
-export const DEFAULT_DELAY_TIMEOUT = 10000
+export const DEFAULT_DELAY_TEST_URL = 'https://www.gstatic.com/generate_204'
+
+export const DEFAULT_DELAY_TIMEOUT = 3000
 
 const TESTING = -2
 
@@ -55,4 +57,28 @@ export const compareByDelay = (
 
   if (aState !== 'measured') return 0
   return a - b
+}
+
+/**
+ * Combines two consecutive latency samples to dampen jitter while exposing spikes and packet loss:
+ * - If either round fails or times out, do not mask instability as a healthy measurement.
+ * - If both rounds succeed, report `round(max(second, (first + second) / 2))`, which softens
+ *   one-time cold-start warmup on round 1 while immediately reflecting tail spikes on round 2.
+ */
+export const aggregateDelaySamples = (
+  first: number,
+  second: number,
+  timeout: number = DEFAULT_DELAY_TIMEOUT,
+): number => {
+  const firstState = classifyDelay(first, timeout)
+  if (firstState !== 'measured') {
+    return firstState === 'error' ? first : 0
+  }
+
+  const secondState = classifyDelay(second, timeout)
+  if (secondState !== 'measured') {
+    return secondState === 'error' ? second : 0
+  }
+
+  return Math.round(Math.max(second, (first + second) / 2))
 }

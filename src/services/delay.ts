@@ -11,7 +11,12 @@ import {
   type ResolvedProxyMember,
 } from '@/types/proxy-view'
 import { debugLog } from '@/utils/debug'
-import { classifyDelay, DEFAULT_DELAY_TIMEOUT } from '@/utils/delay'
+import {
+  aggregateDelaySamples,
+  classifyDelay,
+  DEFAULT_DELAY_TEST_URL,
+  DEFAULT_DELAY_TIMEOUT,
+} from '@/utils/delay'
 import { isValidUrl } from '@/utils/network'
 
 export type DelaySnapshot = {
@@ -27,6 +32,8 @@ export interface DelayUpdate {
 }
 
 const CACHE_TTL = 30 * 60 * 1000
+const DEFAULT_BATCH_CONCURRENCY = 32
+const BATCH_PROGRESS_NOTIFY_MS = 350
 
 class DelayManager {
   private cache = new Map<string, DelayUpdate>()
@@ -35,14 +42,18 @@ class DelayManager {
   private listenerMap = new Map<string, (update: DelayUpdate) => void>()
 
   private groupListenerMap = new Map<string, Set<() => void>>()
-  // Consumers compare snapshot identity; replace it only when the group settles.
+  // Consumers compare snapshot identity; replace it only when the group updates.
   private groupSnapshots = new Map<string, DelaySnapshot>()
   private groupSetSnapshots = new Map<
     string,
     ReadonlyMap<string, DelaySnapshot>
   >()
-  // Suppress sort notifications until every measurement in a group batch settles.
+  // Tracks active group batches and coalesces throttled progressive UI updates.
   private activeBatches = new Map<string, number>()
+  private batchProgressTimers = new Map<
+    string,
+    ReturnType<typeof setTimeout>
+  >()
 
   private pendingItemUpdates = new Map<string, DelayUpdate[]>()
   private pendingGroupUpdates = new Set<string>()
@@ -118,13 +129,34 @@ class DelayManager {
     })
   }
 
-  private queueGroupNotification(group: string) {
-    if ((this.activeBatches.get(group) ?? 0) > 0) return
+  private flushGroupSnapshotNow(group: string) {
     // Invalidate the set wrapper while retaining unaffected per-group identities.
     this.groupSnapshots.delete(group)
     this.groupSetSnapshots.clear()
     this.pendingGroupUpdates.add(group)
     this.scheduleGroupFlush()
+  }
+
+  private scheduleBatchProgressNotification(group: string) {
+    if (this.batchProgressTimers.has(group)) return
+    const timer = setTimeout(() => {
+      this.batchProgressTimers.delete(group)
+      this.flushGroupSnapshotNow(group)
+    }, BATCH_PROGRESS_NOTIFY_MS)
+    this.batchProgressTimers.set(group, timer)
+  }
+
+  private queueGroupNotification(group: string) {
+    if ((this.activeBatches.get(group) ?? 0) > 0) {
+      this.scheduleBatchProgressNotification(group)
+      return
+    }
+    const pendingTimer = this.batchProgressTimers.get(group)
+    if (pendingTimer !== undefined) {
+      clearTimeout(pendingTimer)
+      this.batchProgressTimers.delete(group)
+    }
+    this.flushGroupSnapshotNow(group)
   }
 
   /** Cached set snapshot for `useSyncExternalStore` identity comparisons. */
@@ -167,7 +199,7 @@ class DelayManager {
     debugLog(
       `[DelayManager] 获取测试URL，组: ${group}, URL: ${url || '未设置'}`,
     )
-    return url || 'http://cp.cloudflare.com/generate_204'
+    return url || DEFAULT_DELAY_TEST_URL
   }
 
   setListener(
@@ -290,7 +322,6 @@ class DelayManager {
     member: InteractableProxyMember,
     group: string,
     timeout: number,
-    onRetry?: () => void,
   ): Promise<DelayUpdate> {
     const name = member.ref.name
     const providerName =
@@ -309,33 +340,36 @@ class DelayManager {
       const url = this.getUrl(group)
       debugLog(`[DelayManager] 调用API测试延迟，代理: ${name}, URL: ${url}`)
 
-      const attempt = () =>
-        Promise.race([
-          this.unifiedDelayCheck(apiName, url, timeout, providerName),
-          new Promise<ProxyDelay>((resolve) => {
-            setTimeout(() => resolve({ delay: 0 }), timeout)
-          }),
-        ])
-
-      let result = await attempt()
-      // Retried once before anything is published, so a transient failure never surfaces.
-      if (classifyDelay(result.delay, timeout) === 'timeout') {
-        onRetry?.()
-        result = await attempt()
+      const attempt = async (): Promise<ProxyDelay> => {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+          return await Promise.race([
+            this.unifiedDelayCheck(apiName, url, timeout, providerName),
+            new Promise<ProxyDelay>((resolve) => {
+              timer = setTimeout(() => resolve({ delay: 0 }), timeout)
+            }),
+          ])
+        } finally {
+          if (timer !== undefined) {
+            clearTimeout(timer)
+          }
+        }
       }
 
-      const elapsedTime = Date.now() - startTime
-      if (elapsedTime < 500) {
-        await new Promise((resolve) => setTimeout(resolve, 500 - elapsedTime))
+      const first = await attempt()
+      let delay = first.delay
+      // Fail fast on dead/timed-out nodes without retrying; run a second probe on live nodes
+      // to filter jitter and expose intermittent packet loss.
+      if (classifyDelay(first.delay, timeout) === 'measured') {
+        const second = await attempt()
+        delay = aggregateDelaySamples(first.delay, second.delay, timeout)
       }
 
-      const delay = result.delay
-      const elapsed = elapsedTime
+      const elapsed = Date.now() - startTime
       debugLog(`[DelayManager] 延迟测试完成，代理: ${name}, 结果: ${delay}ms`)
 
       return this.setDelay(name, group, delay, { elapsed })
     } catch (error) {
-      await new Promise((resolve) => setTimeout(resolve, 500))
       console.error(`[DelayManager] 延迟测试出错，代理: ${name}`, error)
       const delay = 1e6 // error
       const elapsed = Date.now() - startTime
@@ -348,7 +382,7 @@ class DelayManager {
     proxies: InteractableProxyMember[],
     group: string,
     timeout: number,
-    concurrency = 36,
+    concurrency = DEFAULT_BATCH_CONCURRENCY,
   ) {
     debugLog(
       `[DelayManager] 批量测试延迟开始，组: ${group}, 数量: ${proxies.length}, 并发数: ${concurrency}`,
@@ -358,46 +392,34 @@ class DelayManager {
     names.forEach((name) => {
       this.setDelay(name, group, -2)
     })
+    this.flushGroupSnapshotNow(group)
 
     let index = 0
-    let detached = 0
     const startTime = Date.now()
 
     const help = async (): Promise<void> => {
-      const currMember = proxies[index++]
-      if (!currMember) return
-      const currName = currMember.ref.name
-      // A retry frees its slot so dead nodes do not halve the throughput.
-      let next: Promise<void> | undefined
-
-      try {
-        // Stagger requests so a batch does not hit the core at once.
-        if (index > 1) {
-          await new Promise((resolve) =>
-            setTimeout(resolve, Math.random() * 200),
+      while (index < proxies.length) {
+        const currMember = proxies[index++]
+        if (!currMember) break
+        const currName = currMember.ref.name
+        try {
+          await this.measureDelay(currMember, group, timeout)
+        } catch (error) {
+          console.error(
+            `[DelayManager] 批量测试单个代理出错，代理: ${currName}`,
+            error,
           )
+          this.setDelay(currName, group, 1e6)
         }
-
-        // Do not reorder a list around the pointer while batch results are arriving.
-        await this.measureDelay(currMember, group, timeout, () => {
-          // Bounds a batch to twice its concurrency.
-          if (detached >= actualConcurrency) return
-          detached++
-          next = help()
-        })
-      } catch (error) {
-        console.error(
-          `[DelayManager] 批量测试单个代理出错，代理: ${currName}`,
-          error,
-        )
-        this.setDelay(currName, group, 1e6)
+        this.scheduleBatchProgressNotification(group)
       }
-
-      if (next) detached--
-      return next ?? help()
     }
 
-    const actualConcurrency = Math.min(concurrency, names.length, 10)
+    const actualConcurrency = Math.min(
+      Math.max(1, concurrency),
+      names.length,
+      DEFAULT_BATCH_CONCURRENCY,
+    )
     debugLog(`[DelayManager] 实际并发数: ${actualConcurrency}`)
 
     const promiseList: Promise<void>[] = []

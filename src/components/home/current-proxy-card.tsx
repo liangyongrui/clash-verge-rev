@@ -877,7 +877,7 @@ export const CurrentProxyCard = () => {
 
     autoCheckInProgressRef.current = true
 
-    const timeout = verge?.default_latency_timeout || 10000
+    const timeout = verge?.default_latency_timeout || DEFAULT_DELAY_TIMEOUT
 
     try {
       debugLog(
@@ -947,7 +947,7 @@ export const CurrentProxyCard = () => {
 
     debugLog(`[CurrentProxyCard] 开始测试所有延迟，组: ${groupName}`)
 
-    const timeout = verge?.default_latency_timeout || 10000
+    const timeout = verge?.default_latency_timeout || DEFAULT_DELAY_TIMEOUT
 
     const interactable = delayLevel.group.members
       .map((member) => resolveMember(proxyView, member))
