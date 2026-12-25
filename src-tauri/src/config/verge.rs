@@ -95,6 +95,9 @@ pub struct IVerge {
     pub app_proxy_failover_country: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_proxy_failover_fallback_countries: Option<Vec<String>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub app_proxy_failover_nodes: Option<Vec<String>>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -471,6 +474,7 @@ impl IVerge {
         patch_opt_field!(self, patch, app_proxy_failover_enabled);
         patch_opt_field!(self, patch, app_proxy_failover_mode);
         patch_opt_field!(self, patch, app_proxy_failover_country);
+        patch_opt_field!(self, patch, app_proxy_failover_fallback_countries);
         patch_opt_field!(self, patch, app_proxy_failover_nodes);
         patch_opt_field!(self, patch, app_proxy_failover_threshold_ms);
         patch_opt_field!(self, patch, app_proxy_failover_interval_secs);

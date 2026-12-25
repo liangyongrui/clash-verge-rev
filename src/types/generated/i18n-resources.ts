@@ -142,11 +142,20 @@ export interface TranslationResources {
           domainStatsRangeEmpty: string
           domainStatsTitle: string
           emptyHint: string
+          failoverCountryAllUnavailable: string
           failoverCountryAlreadyOptimal: string
           failoverCountryLess: string
           failoverCountryMore: string
           failoverCountrySelectHint: string
           failoverCountrySwitched: string
+          failoverDegradedBanner: string
+          failoverFallbackAdd: string
+          failoverFallbackAddMore: string
+          failoverFallbackAiMenuHint: string
+          failoverFallbackAiWarning: string
+          failoverFallbackLabel: string
+          failoverFallbackTag: string
+          failoverFallbackTooltip: string
           failoverLabel: string
           failoverLogClear: string
           failoverLogCleared: string
@@ -161,6 +170,7 @@ export interface TranslationResources {
           failoverPoolAddedNotice: string
           failoverPoolClearedCountNotice: string
           failoverPoolFilteredClearedNotice: string
+          failoverReasonCountryFallback: string
           failoverReasonCountrySwitch: string
           failoverReasonHighLatency: string
           failoverReasonManual: string
@@ -168,6 +178,7 @@ export interface TranslationResources {
           failoverReasonPassiveFail: string
           failoverReasonTimeout: string
           failoverRecentSwitch: string
+          failoverReturnPrimaryBtn: string
           failoverScanKept: string
           failoverScanNow: string
           failoverScanShort: string

@@ -405,7 +405,7 @@ export type FailoverSwitchLogEntry = {
   /**  `0` indicates timeout/unreachable. */
   fromDelay: number
   toDelay: number
-  /**  `"timeout" | "passive_fail" | "high_latency" | "country_switch" | "not_in_pool" | "manual"` */
+  /**  `"timeout" | "passive_fail" | "high_latency" | "country_switch" | "country_fallback" | "not_in_pool" | "manual"` */
   reason: string
   /**  `"auto" | "manual" | "tray"` */
   trigger: string
@@ -514,6 +514,7 @@ export type IVerge_Deserialize = {
   app_proxy_failover_enabled?: boolean | null
   app_proxy_failover_mode?: string | null
   app_proxy_failover_country?: string | null
+  app_proxy_failover_fallback_countries?: string[] | null
   app_proxy_failover_nodes?: string[] | null
   app_proxy_failover_threshold_ms?: number | null
   app_proxy_failover_interval_secs?: number | null
@@ -617,6 +618,7 @@ export type IVerge_Serialize = {
   app_proxy_failover_enabled?: boolean
   app_proxy_failover_mode?: string
   app_proxy_failover_country?: string
+  app_proxy_failover_fallback_countries?: string[]
   app_proxy_failover_nodes?: string[]
   app_proxy_failover_threshold_ms?: number
   app_proxy_failover_interval_secs?: number
@@ -768,6 +770,10 @@ export type NodeFailoverStatus_Deserialize = {
   enabled: boolean
   mode: string
   country?: string | null
+  fallbackCountries: string[]
+  degradedFromCountry?: string | null
+  fullOutageUntil?: number | null
+  lastCountryFallbackAt?: number | null
   monitoring: boolean
   scanning: boolean
   targetGroup?: string | null
@@ -788,6 +794,10 @@ export type NodeFailoverStatus_Serialize = {
   enabled: boolean
   mode: string
   country: string | null
+  fallbackCountries: string[]
+  degradedFromCountry: string | null
+  fullOutageUntil: number | null
+  lastCountryFallbackAt: number | null
   monitoring: boolean
   scanning: boolean
   targetGroup: string | null

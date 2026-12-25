@@ -789,14 +789,26 @@ fn build_tray_menu(
             .app_proxy_failover_country
             .as_deref()
             .and_then(crate::core::node_failover::normalize_country_code);
+        let fallback_countries = crate::core::node_failover::normalize_fallback_countries(
+            selected_country.as_deref(),
+            verge_settings
+                .app_proxy_failover_fallback_countries
+                .as_deref()
+                .unwrap_or(&[]),
+        );
         let check_items: Vec<CheckMenuItem<Wry>> = country_items
             .iter()
             .filter_map(|(code, label, count, best_delay)| {
                 let checked = is_country_mode && selected_country.as_deref() == Some(code.as_str());
+                let fallback_tag = if is_country_mode && fallback_countries.iter().any(|fb| fb == code) {
+                    if is_zh { " [备选]" } else { " [Fallback]" }
+                } else {
+                    ""
+                };
                 let delay_suffix = best_delay
                     .map(|ms| format!("  · {ms}ms"))
                     .unwrap_or_default();
-                let text = format!("{label} ({count}){delay_suffix}");
+                let text = format!("{label} ({count}){fallback_tag}{delay_suffix}");
                 CheckMenuItem::with_id(
                     app_handle,
                     format!("failover_country_{code}"),

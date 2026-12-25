@@ -18,6 +18,7 @@ import {
   CircularProgress,
   IconButton,
   InputAdornment,
+  Menu,
   MenuItem,
   MenuList,
   Popover,
@@ -71,11 +72,14 @@ import {
   removeNodesFromPool,
 } from '@/utils/node-filter-sort'
 import {
+  MAX_FALLBACK_COUNTRIES,
   countryFlagEmoji,
   detectNodeCountryCode,
   getCountryDisplayName,
   groupNodesByCountry,
+  isAiRestrictedCountry,
   normalizeCountryCode,
+  normalizeFallbackCountries,
 } from '@/utils/node-region'
 
 import { NodeFailoverLogDialog } from './node-failover-log-dialog'
@@ -116,6 +120,7 @@ interface AppProxyOutboundPickerProps {
   failoverEnabled: boolean
   failoverMode: 'country' | 'manual'
   failoverCountry: string
+  failoverFallbackCountries: string[]
   failoverNodes: string[]
   failoverThresholdMs: number
   onGroupChange: (nextGroup: string) => Promise<void>
@@ -137,6 +142,7 @@ export const AppProxyOutboundPicker = ({
   failoverEnabled,
   failoverMode,
   failoverCountry,
+  failoverFallbackCountries,
   failoverNodes,
   failoverThresholdMs,
   onGroupChange,
@@ -153,6 +159,9 @@ export const AppProxyOutboundPicker = ({
     null,
   )
   const [thresholdMenuOpen, setThresholdMenuOpen] = useState(false)
+  const [fallbackMenuAnchor, setFallbackMenuAnchor] =
+    useState<HTMLElement | null>(null)
+  const fallbackMenuOpen = Boolean(fallbackMenuAnchor)
   const [nodeKeyword, setNodeKeyword] = useState('')
   const [sortNodesByDelay, setSortNodesByDelay] = useState(false)
   const [onlyAvailable, setOnlyAvailable] = useState(false)
@@ -285,6 +294,39 @@ export const AppProxyOutboundPicker = ({
     [failoverStatus?.hotStandbyNodes],
   )
 
+  const normalizedFallbacks = useMemo(
+    () =>
+      normalizeFallbackCountries(normalizedCountry, failoverFallbackCountries),
+    [normalizedCountry, failoverFallbackCountries],
+  )
+
+  const fallbackSet = useMemo(
+    () => new Set(normalizedFallbacks),
+    [normalizedFallbacks],
+  )
+
+  const availableFallbackOptions = useMemo(
+    () =>
+      countryGroups.filter(
+        (item) =>
+          item.code !== normalizedCountry && !fallbackSet.has(item.code),
+      ),
+    [countryGroups, normalizedCountry, fallbackSet],
+  )
+
+  const hasAiRestrictedFallback = useMemo(
+    () => normalizedFallbacks.some((code) => isAiRestrictedCountry(code)),
+    [normalizedFallbacks],
+  )
+
+  const degradedFromCountry = useMemo(() => {
+    if (!isCountryMode) return ''
+    const raw = normalizeCountryCode(failoverStatus?.degradedFromCountry) ?? ''
+    return raw && raw !== normalizedCountry ? raw : ''
+  }, [isCountryMode, failoverStatus?.degradedFromCountry, normalizedCountry])
+
+  const fallbackKey = normalizedFallbacks.join(',')
+
   const activePoolSet = useMemo(() => {
     if (!isCountryMode) return poolSet
     return new Set(selectedCountryGroup?.nodes.map((node) => node.name) ?? [])
@@ -414,6 +456,7 @@ export const AppProxyOutboundPicker = ({
     failoverEnabled,
     failoverMode,
     failoverCountry,
+    fallbackKey,
     failoverNodes.length,
     failoverThresholdMs,
     proxyActive,
@@ -638,11 +681,15 @@ export const AppProxyOutboundPicker = ({
       syncBackendDelaysToCache(nextStatus, true)
       const flag = countryFlagEmoji(code)
       const country = getCountryDisplayName(code, isZh)
+      const landedCountry = nextStatus.currentNode
+        ? detectNodeCountryCode(nextStatus.currentNode)
+        : null
       if (
         nextStatus.currentNode &&
         nextStatus.currentNode !== prevNode &&
         typeof nextStatus.currentDelay === 'number' &&
-        nextStatus.currentDelay > 0
+        nextStatus.currentDelay > 0 &&
+        landedCountry === code
       ) {
         showNotice.success(
           t('home.components.appProxyHome.failoverCountrySwitched', {
@@ -650,6 +697,13 @@ export const AppProxyOutboundPicker = ({
             country,
             node: nextStatus.currentNode,
             delay: nextStatus.currentDelay,
+          }),
+        )
+      } else if (landedCountry !== code) {
+        showNotice.info(
+          t('home.components.appProxyHome.failoverCountryAllUnavailable', {
+            flag,
+            country,
           }),
         )
       } else {
@@ -668,6 +722,26 @@ export const AppProxyOutboundPicker = ({
       }
     }
   })
+
+  const handleAddFallbackCountry = useCallback(
+    async (code: string) => {
+      setFallbackMenuAnchor(null)
+      const next = normalizeFallbackCountries(normalizedCountry, [
+        ...normalizedFallbacks,
+        code,
+      ])
+      await onPatchFailover({ app_proxy_failover_fallback_countries: next })
+    },
+    [normalizedCountry, normalizedFallbacks, onPatchFailover],
+  )
+
+  const handleRemoveFallbackCountry = useCallback(
+    async (code: string) => {
+      const next = normalizedFallbacks.filter((item) => item !== code)
+      await onPatchFailover({ app_proxy_failover_fallback_countries: next })
+    },
+    [normalizedFallbacks, onPatchFailover],
+  )
 
   const handleToggleFailover = useLockFn(async (nextEnabled: boolean) => {
     if (nextEnabled) {
@@ -1306,6 +1380,7 @@ export const AppProxyOutboundPicker = ({
             >
               {visibleCountries.map((country) => {
                 const isActive = country.code === normalizedCountry
+                const isFallback = !isActive && fallbackSet.has(country.code)
                 const isBusy = switchingCountry === country.code
                 const tooltipText =
                   country.bestDelay !== null
@@ -1349,6 +1424,29 @@ export const AppProxyOutboundPicker = ({
                             >
                               {country.count}
                             </Box>
+                            {isFallback && (
+                              <Box
+                                component="span"
+                                sx={{
+                                  fontSize: 9.5,
+                                  fontWeight: 600,
+                                  px: 0.35,
+                                  borderRadius: 0.5,
+                                  bgcolor: alpha(
+                                    theme.palette.warning.main,
+                                    isDark ? 0.22 : 0.16,
+                                  ),
+                                  color: isDark
+                                    ? lighten(theme.palette.warning.main, 0.2)
+                                    : theme.palette.warning.dark,
+                                  lineHeight: 1.35,
+                                }}
+                              >
+                                {t(
+                                  'home.components.appProxyHome.failoverFallbackTag',
+                                )}
+                              </Box>
+                            )}
                           </Box>
                         }
                         color={isActive ? 'primary' : 'default'}
@@ -1357,6 +1455,10 @@ export const AppProxyOutboundPicker = ({
                           height: 23,
                           fontSize: 11.5,
                           fontWeight: isActive ? 600 : 400,
+                          borderStyle: isFallback ? 'dashed' : 'solid',
+                          borderColor: isFallback
+                            ? alpha(theme.palette.warning.main, 0.55)
+                            : undefined,
                           '& .MuiChip-label': { px: 0.8 },
                           '& .MuiChip-icon': { ml: 0.6, mr: -0.25 },
                         }}
@@ -1388,6 +1490,291 @@ export const AppProxyOutboundPicker = ({
                     '& .MuiChip-label': { px: 0.75 },
                   }}
                 />
+              )}
+            </Box>
+          )}
+
+          {/* Row 1.75: Ordered Fallback Countries (Sticky One-Way Degradation on Full Outage) */}
+          {isCountryMode && countryGroups.length > 1 && (
+            <Box
+              sx={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 0.45,
+                pt: 0.45,
+                borderTop: 1,
+                borderColor: isDark
+                  ? alpha('#ffffff', 0.05)
+                  : alpha('#000000', 0.05),
+              }}
+            >
+              <Box
+                sx={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: 0.5,
+                }}
+              >
+                <Tooltip
+                  title={t(
+                    'home.components.appProxyHome.failoverFallbackTooltip',
+                  )}
+                  placement="top"
+                  disableInteractive
+                >
+                  <Typography
+                    variant="caption"
+                    color="text.secondary"
+                    sx={{
+                      fontSize: 11,
+                      cursor: 'help',
+                      userSelect: 'none',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {t('home.components.appProxyHome.failoverFallbackLabel')}
+                  </Typography>
+                </Tooltip>
+
+                {normalizedFallbacks.map((code, idx) => {
+                  const restricted = isAiRestrictedCountry(code)
+                  const flag = countryFlagEmoji(code)
+                  const label = getCountryDisplayName(code, isZh)
+                  return (
+                    <Box
+                      key={code}
+                      sx={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 0.4,
+                      }}
+                    >
+                      {idx > 0 && (
+                        <Typography
+                          variant="caption"
+                          color="text.disabled"
+                          sx={{ fontSize: 10.5 }}
+                        >
+                          →
+                        </Typography>
+                      )}
+                      <Chip
+                        size="small"
+                        variant="outlined"
+                        disabled={syncing}
+                        onDelete={() => void handleRemoveFallbackCountry(code)}
+                        label={
+                          normalizedFallbacks.length > 1
+                            ? `${idx + 1}. ${flag} ${label}`
+                            : `${flag} ${label}`
+                        }
+                        sx={{
+                          height: 21,
+                          fontSize: 11,
+                          borderColor: restricted
+                            ? alpha(theme.palette.warning.main, 0.65)
+                            : alpha(theme.palette.primary.main, 0.35),
+                          bgcolor: restricted
+                            ? alpha(
+                                theme.palette.warning.main,
+                                isDark ? 0.14 : 0.09,
+                              )
+                            : alpha(
+                                theme.palette.primary.main,
+                                isDark ? 0.1 : 0.06,
+                              ),
+                          '& .MuiChip-label': { px: 0.7 },
+                          '& .MuiChip-deleteIcon': { fontSize: 13, mr: 0.35 },
+                        }}
+                      />
+                    </Box>
+                  )
+                })}
+
+                {normalizedFallbacks.length < MAX_FALLBACK_COUNTRIES &&
+                  availableFallbackOptions.length > 0 && (
+                    <Tooltip
+                      open={fallbackMenuOpen ? false : undefined}
+                      title={t(
+                        'home.components.appProxyHome.failoverFallbackTooltip',
+                      )}
+                      placement="top"
+                      disableInteractive
+                    >
+                      <span>
+                        <Button
+                          size="small"
+                          variant="text"
+                          disabled={syncing || Boolean(switchingCountry)}
+                          onClick={(e) =>
+                            setFallbackMenuAnchor(e.currentTarget)
+                          }
+                          sx={{
+                            minWidth: 'fit-content',
+                            px: 0.65,
+                            py: 0.05,
+                            fontSize: 11,
+                            lineHeight: 1.5,
+                            textTransform: 'none',
+                            color: readablePrimary,
+                            borderRadius: 1,
+                            border: '1px dashed',
+                            borderColor: alpha(
+                              theme.palette.primary.main,
+                              isDark ? 0.35 : 0.3,
+                            ),
+                          }}
+                        >
+                          {normalizedFallbacks.length === 0
+                            ? t(
+                                'home.components.appProxyHome.failoverFallbackAdd',
+                              )
+                            : t(
+                                'home.components.appProxyHome.failoverFallbackAddMore',
+                              )}
+                        </Button>
+                      </span>
+                    </Tooltip>
+                  )}
+
+                <Menu
+                  anchorEl={fallbackMenuAnchor}
+                  open={fallbackMenuOpen}
+                  onClose={() => setFallbackMenuAnchor(null)}
+                  anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+                  transformOrigin={{ vertical: 'top', horizontal: 'left' }}
+                  slotProps={{
+                    paper: {
+                      sx: { mt: 0.5, maxHeight: 280, minWidth: 180 },
+                    },
+                  }}
+                >
+                  {availableFallbackOptions.map((option) => {
+                    const restricted = isAiRestrictedCountry(option.code)
+                    return (
+                      <MenuItem
+                        key={option.code}
+                        dense
+                        onClick={() =>
+                          void handleAddFallbackCountry(option.code)
+                        }
+                      >
+                        <Box
+                          sx={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            width: '100%',
+                            gap: 1,
+                          }}
+                        >
+                          <Typography variant="caption" noWrap>
+                            {`${option.flag} ${option.label} (${option.count})`}
+                          </Typography>
+                          {restricted && (
+                            <Typography
+                              variant="caption"
+                              sx={{
+                                fontSize: 10,
+                                color: 'warning.main',
+                                flexShrink: 0,
+                              }}
+                            >
+                              {t(
+                                'home.components.appProxyHome.failoverFallbackAiMenuHint',
+                              )}
+                            </Typography>
+                          )}
+                        </Box>
+                      </MenuItem>
+                    )
+                  })}
+                </Menu>
+              </Box>
+
+              {hasAiRestrictedFallback && (
+                <Typography
+                  variant="caption"
+                  sx={{
+                    fontSize: 10.5,
+                    lineHeight: 1.4,
+                    color: isDark
+                      ? lighten(theme.palette.warning.main, 0.15)
+                      : theme.palette.warning.dark,
+                  }}
+                >
+                  {t('home.components.appProxyHome.failoverFallbackAiWarning')}
+                </Typography>
+              )}
+
+              {degradedFromCountry && (
+                <Box
+                  sx={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 0.75,
+                    px: 0.85,
+                    py: 0.45,
+                    borderRadius: 1,
+                    border: 1,
+                    borderColor: alpha(theme.palette.warning.main, 0.45),
+                    bgcolor: alpha(
+                      theme.palette.warning.main,
+                      isDark ? 0.14 : 0.1,
+                    ),
+                  }}
+                >
+                  <Typography
+                    variant="caption"
+                    sx={{
+                      fontSize: 11,
+                      lineHeight: 1.4,
+                      color: isDark
+                        ? lighten(theme.palette.warning.main, 0.2)
+                        : theme.palette.warning.dark,
+                      fontWeight: 500,
+                      minWidth: 0,
+                    }}
+                  >
+                    {t('home.components.appProxyHome.failoverDegradedBanner', {
+                      fromFlag: countryFlagEmoji(degradedFromCountry),
+                      fromCountry: getCountryDisplayName(
+                        degradedFromCountry,
+                        isZh,
+                      ),
+                      toFlag: selectedCountryFlag,
+                      toCountry: selectedCountryName,
+                    })}
+                  </Typography>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    color="warning"
+                    disabled={syncing || Boolean(switchingCountry)}
+                    onClick={() =>
+                      void handleSelectCountry(degradedFromCountry)
+                    }
+                    sx={{
+                      minWidth: 'fit-content',
+                      flexShrink: 0,
+                      px: 0.75,
+                      py: 0.1,
+                      fontSize: 11,
+                      lineHeight: 1.4,
+                      textTransform: 'none',
+                    }}
+                  >
+                    {t('home.components.appProxyHome.failoverReturnPrimaryBtn', {
+                      flag: countryFlagEmoji(degradedFromCountry),
+                      country: getCountryDisplayName(
+                        degradedFromCountry,
+                        isZh,
+                      ),
+                    })}
+                  </Button>
+                </Box>
               )}
             </Box>
           )}

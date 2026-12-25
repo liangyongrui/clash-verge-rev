@@ -44,6 +44,11 @@ const HOT_STANDBY_FAST_PROBE_COUNT: usize = 3;
 const HOT_STANDBY_CACHE_TTL_MS: u64 = 5 * 60 * 1000; // 5 min for instant country switch
 const QUARANTINE_FAILURE_THRESHOLD: u8 = 2;
 const QUARANTINE_DURATION_MS: u64 = 15 * 60 * 1000; // 15 min dead-node quarantine
+pub const MAX_FALLBACK_COUNTRIES: usize = 2;
+const COUNTRY_OUTAGE_CONFIRM_DELAY: Duration = Duration::from_secs(5);
+const COUNTRY_OUTAGE_CONFIRM_SAMPLE: usize = 6;
+const COUNTRY_FALLBACK_COOLDOWN_MS: u64 = 30 * 60 * 1000; // 30 min cross-country cooldown
+const FULL_OUTAGE_BACKOFF_MS: u64 = 60 * 1000; // 60s backoff when entire pool is dead
 const PASSIVE_FAIL_WINDOW_MS: u64 = 10_000;
 const PASSIVE_FAIL_THRESHOLD: usize = 3;
 const PASSIVE_FAIL_TRIGGER_COOLDOWN_MS: u64 = 15_000;
@@ -91,7 +96,7 @@ pub struct FailoverSwitchLogEntry {
     /// `0` indicates timeout/unreachable.
     pub from_delay: u32,
     pub to_delay: u32,
-    /// `"timeout" | "passive_fail" | "high_latency" | "country_switch" | "not_in_pool" | "manual"`
+    /// `"timeout" | "passive_fail" | "high_latency" | "country_switch" | "country_fallback" | "not_in_pool" | "manual"`
     pub reason: String,
     /// `"auto" | "manual" | "tray"`
     pub trigger: String,
@@ -105,6 +110,10 @@ pub struct NodeFailoverStatus {
     pub enabled: bool,
     pub mode: String,
     pub country: Option<String>,
+    pub fallback_countries: Vec<String>,
+    pub degraded_from_country: Option<String>,
+    pub full_outage_until: Option<u64>,
+    pub last_country_fallback_at: Option<u64>,
     pub monitoring: bool,
     pub scanning: bool,
     pub target_group: Option<String>,
@@ -125,6 +134,7 @@ pub struct NodeFailoverStatus {
 struct WatchdogConfig {
     mode: FailoverMode,
     country: Option<String>,
+    fallback_countries: Vec<String>,
     pool_nodes: Vec<String>,
     threshold_ms: u32,
     interval_secs: u64,
@@ -170,6 +180,14 @@ struct FailoverState {
     quarantine: HashMap<String, QuarantineEntry>,
     /// Last observed Mihomo total proxy bytes for traffic-aware idle gating.
     last_traffic_bytes: Option<u64>,
+    /// Original primary country before sticky cross-country degradation (cleared on manual country pick).
+    degraded_from_country: Option<String>,
+    /// Timestamp (ms) of the last automatic cross-country fallback for 30-min cooldown enforcement.
+    last_country_fallback_at: Option<u64>,
+    /// Backoff deadline (ms) suppressing tight automatic/passive rescans when all pool nodes are dead.
+    full_outage_until_ms: Option<u64>,
+    /// Scope key associated with `full_outage_until_ms`.
+    full_outage_scope: Option<String>,
 }
 
 impl Default for FailoverState {
@@ -189,6 +207,10 @@ impl Default for FailoverState {
             hot_standby: HashMap::new(),
             quarantine: HashMap::new(),
             last_traffic_bytes: None,
+            degraded_from_country: None,
+            last_country_fallback_at: None,
+            full_outage_until_ms: None,
+            full_outage_scope: None,
         }
     }
 }
@@ -516,6 +538,80 @@ pub fn is_active_proxy_dial_failure(log_text: &str, target_group: &str, active_n
     matches_active || matches_group || matches_alias
 }
 
+pub fn normalize_fallback_countries<S: AsRef<str>>(primary: Option<&str>, raw: &[S]) -> Vec<String> {
+    let primary_norm = primary.and_then(normalize_country_code);
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for item in raw {
+        let Some(code) = normalize_country_code(item.as_ref()) else {
+            continue;
+        };
+        if primary_norm.as_deref() == Some(code.as_str()) {
+            continue;
+        }
+        if seen.insert(code.clone()) {
+            out.push(code);
+            if out.len() >= MAX_FALLBACK_COUNTRIES {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Rotates fallback countries when the active country changes from `old_primary` to `new_primary`.
+/// - If `new_primary` was one of `current_fallbacks`, `old_primary` is swapped into fallbacks
+///   (at the back on automatic degradation so remaining untouched backups are tried first; at the
+///   front on manual return so the original priority order is symmetrically restored).
+/// - If `new_primary` was an unrelated country, `current_fallbacks` is preserved minus `new_primary`.
+pub fn rotate_fallback_countries(
+    old_primary: Option<&str>,
+    new_primary: &str,
+    current_fallbacks: &[String],
+    demoted_primary_to_back: bool,
+) -> Vec<String> {
+    let Some(new_norm) = normalize_country_code(new_primary) else {
+        return normalize_fallback_countries(None, current_fallbacks);
+    };
+    let old_norm = old_primary.and_then(normalize_country_code);
+    let normalized_current = normalize_fallback_countries(old_norm.as_deref(), current_fallbacks);
+    let picked_from_fallback = normalized_current.iter().any(|c| c == &new_norm);
+
+    let mut next: Vec<String> = normalized_current
+        .into_iter()
+        .filter(|c| c != &new_norm)
+        .collect();
+
+    if picked_from_fallback
+        && let Some(old_code) = old_norm
+        && old_code != new_norm
+    {
+        if demoted_primary_to_back {
+            next.push(old_code);
+        } else {
+            next.insert(0, old_code);
+        }
+    }
+
+    normalize_fallback_countries(Some(&new_norm), &next)
+}
+
+pub fn is_full_outage_backoff_active(
+    until_ms: Option<u64>,
+    scope: Option<&str>,
+    current_scope: &str,
+    now_ms: u64,
+) -> bool {
+    matches!(
+        (until_ms, scope),
+        (Some(until), Some(s)) if s == current_scope && now_ms < until
+    )
+}
+
+pub fn can_attempt_country_fallback(last_fallback_at: Option<u64>, now_ms: u64) -> bool {
+    last_fallback_at.is_none_or(|prev| now_ms.saturating_sub(prev) >= COUNTRY_FALLBACK_COOLDOWN_MS)
+}
+
 pub fn normalize_pool_nodes<S: AsRef<str>>(nodes: &[S]) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut result = Vec::new();
@@ -648,6 +744,13 @@ fn build_watchdog_config_inner(verge: &IVerge, require_enabled: bool) -> Option<
         .app_proxy_failover_country
         .as_deref()
         .and_then(normalize_country_code);
+    let fallback_countries = normalize_fallback_countries(
+        country.as_deref(),
+        verge
+            .app_proxy_failover_fallback_countries
+            .as_deref()
+            .unwrap_or(&[]),
+    );
     let pool_nodes = verge
         .app_proxy_failover_nodes
         .as_deref()
@@ -670,6 +773,7 @@ fn build_watchdog_config_inner(verge: &IVerge, require_enabled: bool) -> Option<
     Some(WatchdogConfig {
         mode,
         country,
+        fallback_countries,
         pool_nodes,
         threshold_ms: effective_threshold_ms(verge.app_proxy_failover_threshold_ms),
         interval_secs: effective_interval_secs(verge.app_proxy_failover_interval_secs),
@@ -696,6 +800,20 @@ pub fn sync_from_verge(verge: &IVerge) {
         let mut state = STATE.lock();
         state.monitoring = false;
         state.scanning = false;
+        state.full_outage_until_ms = None;
+        state.full_outage_scope = None;
+        if !verge.app_proxy_failover_enabled.unwrap_or(false)
+            || FailoverMode::parse(verge.app_proxy_failover_mode.as_deref()) != FailoverMode::Country
+        {
+            state.degraded_from_country = None;
+        }
+    } else if changed {
+        let mut state = STATE.lock();
+        state.full_outage_until_ms = None;
+        state.full_outage_scope = None;
+        if desired.as_ref().is_some_and(|cfg| cfg.mode != FailoverMode::Country) {
+            state.degraded_from_country = None;
+        }
     }
     if changed {
         let _ = WATCHDOG_TX.send(desired);
@@ -718,6 +836,13 @@ pub async fn get_status() -> NodeFailoverStatus {
         .app_proxy_failover_country
         .as_deref()
         .and_then(normalize_country_code);
+    let fallback_countries = normalize_fallback_countries(
+        country.as_deref(),
+        verge
+            .app_proxy_failover_fallback_countries
+            .as_deref()
+            .unwrap_or(&[]),
+    );
     let pool_nodes = verge
         .app_proxy_failover_nodes
         .as_deref()
@@ -750,10 +875,30 @@ pub async fn get_status() -> NodeFailoverStatus {
         FailoverMode::Manual => u32::try_from(pool_nodes.len()).unwrap_or(u32::MAX),
     };
 
+    let now = now_millis();
+    let full_outage_until = scope_key.as_deref().and_then(|key| {
+        is_full_outage_backoff_active(
+            state.full_outage_until_ms,
+            state.full_outage_scope.as_deref(),
+            key,
+            now,
+        )
+        .then_some(state.full_outage_until_ms)
+        .flatten()
+    });
+    let degraded_from_country = (mode == FailoverMode::Country)
+        .then(|| state.degraded_from_country.clone())
+        .flatten()
+        .filter(|from| country.as_deref() != Some(from.as_str()));
+
     NodeFailoverStatus {
         enabled,
         mode: mode.as_str().to_owned(),
         country,
+        fallback_countries,
+        degraded_from_country,
+        full_outage_until,
+        last_country_fallback_at: state.last_country_fallback_at,
         monitoring: enabled && state.monitoring,
         scanning: state.scanning,
         target_group: state.target_group.clone(),
@@ -877,6 +1022,11 @@ pub async fn trigger_failover_now() -> Result<NodeFailoverStatus> {
     })?;
 
     let _scan_guard = SCAN_LOCK.lock().await;
+    {
+        let mut state = STATE.lock();
+        state.full_outage_until_ms = None;
+        state.full_outage_scope = None;
+    }
     run_check_cycle(&cfg, CycleTrigger::ManualScan).await?;
     Ok(get_status().await)
 }
@@ -891,9 +1041,32 @@ pub async fn switch_failover_country(country_code: String, from_tray: bool) -> R
     let normalized =
         normalize_country_code(&country_code).ok_or_else(|| anyhow!("Invalid country code: {country_code}"))?;
 
+    let prev_verge = Config::verge().await.data_arc();
+    let old_primary = prev_verge
+        .app_proxy_failover_country
+        .as_deref()
+        .and_then(normalize_country_code);
+    let prev_fallbacks = normalize_fallback_countries(
+        old_primary.as_deref(),
+        prev_verge
+            .app_proxy_failover_fallback_countries
+            .as_deref()
+            .unwrap_or(&[]),
+    );
+    let next_fallbacks = rotate_fallback_countries(old_primary.as_deref(), &normalized, &prev_fallbacks, false);
+
+    {
+        let mut state = STATE.lock();
+        state.degraded_from_country = None;
+        state.full_outage_until_ms = None;
+        state.full_outage_scope = None;
+    }
+
     let patch = IVerge {
         app_proxy_failover_mode: Some(FailoverMode::Country.as_str().into()),
         app_proxy_failover_country: Some(normalized.clone().into()),
+        app_proxy_failover_fallback_countries: (next_fallbacks != prev_fallbacks)
+            .then(|| next_fallbacks.into_iter().map(Into::into).collect()),
         app_proxy_failover_enabled: Some(true),
         ..Default::default()
     };
@@ -913,9 +1086,10 @@ async fn run_watchdog_session(cfg: WatchdogConfig, mut desired: watch::Receiver<
     logging!(
         info,
         Type::Core,
-        "Starting node failover watchdog (mode={}, country={:?}, manual_nodes={}, threshold={}ms, interval={}s)",
+        "Starting node failover watchdog (mode={}, country={:?}, fallbacks={:?}, manual_nodes={}, threshold={}ms, interval={}s)",
         cfg.mode.as_str(),
         cfg.country,
+        cfg.fallback_countries,
         cfg.pool_nodes.len(),
         cfg.threshold_ms,
         cfg.interval_secs
@@ -1177,7 +1351,14 @@ fn is_quarantined_locked(state: &FailoverState, node: &str, now: u64) -> bool {
         .is_some_and(|entry| entry.until_ms > now)
 }
 
-async fn resolve_target_group_and_pool(cfg: &WatchdogConfig) -> Result<(String, String, Vec<String>)> {
+struct ResolvedGroupPool {
+    target_group: String,
+    current_node: String,
+    valid_pool: Vec<String>,
+    fallback_pools: Vec<(String, Vec<String>)>,
+}
+
+async fn resolve_target_group_and_pool(cfg: &WatchdogConfig) -> Result<ResolvedGroupPool> {
     if matches!(*CoreManager::global().get_running_mode(), RunningMode::NotRunning) {
         return Err(anyhow!("Core is not running"));
     }
@@ -1238,23 +1419,37 @@ async fn resolve_target_group_and_pool(cfg: &WatchdogConfig) -> Result<(String, 
     let current_node = group_data.now.clone().unwrap_or_default();
     let all_members = group_data.all.as_deref().unwrap_or_default();
 
-    let valid_pool: Vec<String> = match cfg.mode {
+    let collect_country_nodes = |target_country: &str| -> Vec<String> {
+        all_members
+            .iter()
+            .filter(|name| {
+                proxies
+                    .get(name.as_str())
+                    .is_some_and(|proxy| is_concrete_proxy_type(&proxy.proxy_type))
+                    && detect_node_country_code(name).as_deref() == Some(target_country)
+            })
+            .cloned()
+            .collect()
+    };
+
+    let (valid_pool, fallback_pools) = match cfg.mode {
         FailoverMode::Country => {
             let target_country = cfg.country.as_deref().unwrap_or("");
-            all_members
+            let primary_nodes = collect_country_nodes(target_country);
+            let fallbacks = cfg
+                .fallback_countries
                 .iter()
-                .filter(|name| {
-                    proxies
-                        .get(name.as_str())
-                        .is_some_and(|proxy| is_concrete_proxy_type(&proxy.proxy_type))
-                        && detect_node_country_code(name).as_deref() == Some(target_country)
+                .filter_map(|fb_code| {
+                    let nodes = collect_country_nodes(fb_code);
+                    (!nodes.is_empty()).then(|| (fb_code.clone(), nodes))
                 })
-                .cloned()
-                .collect()
+                .collect();
+            (primary_nodes, fallbacks)
         }
         FailoverMode::Manual => {
             let group_members: HashSet<&str> = all_members.iter().map(String::as_str).collect();
-            cfg.pool_nodes
+            let manual_nodes = cfg
+                .pool_nodes
                 .iter()
                 .filter(|name| {
                     group_members.contains(name.as_str())
@@ -1263,21 +1458,43 @@ async fn resolve_target_group_and_pool(cfg: &WatchdogConfig) -> Result<(String, 
                             .is_some_and(|proxy| is_concrete_proxy_type(&proxy.proxy_type))
                 })
                 .cloned()
-                .collect()
+                .collect();
+            (manual_nodes, Vec::new())
         }
     };
 
-    Ok((target_group, current_node, valid_pool))
+    Ok(ResolvedGroupPool {
+        target_group,
+        current_node,
+        valid_pool,
+        fallback_pools,
+    })
 }
 
 async fn run_check_cycle(cfg: &WatchdogConfig, trigger: CycleTrigger) -> Result<()> {
-    let (target_group, current_node, valid_pool) = resolve_target_group_and_pool(cfg).await?;
+    let resolved = resolve_target_group_and_pool(cfg).await?;
+    let target_group = resolved.target_group;
+    let current_node = resolved.current_node;
+    let valid_pool = resolved.valid_pool;
+    let fallback_pools = resolved.fallback_pools;
     let scope_key = cfg.scope_key(&target_group);
     let now = now_millis();
     let is_manual_or_country = matches!(
         trigger,
         CycleTrigger::ManualScan | CycleTrigger::CountrySwitch { .. }
     );
+
+    if !is_manual_or_country {
+        let state = STATE.lock();
+        if is_full_outage_backoff_active(
+            state.full_outage_until_ms,
+            state.full_outage_scope.as_deref(),
+            &scope_key,
+            now,
+        ) {
+            return Ok(());
+        }
+    }
 
     {
         let mut state = STATE.lock();
@@ -1581,27 +1798,33 @@ async fn run_check_cycle(cfg: &WatchdogConfig, trigger: CycleTrigger) -> Result<
 
     // Full bounded pool scan (skip already-probed nodes and quarantined dead nodes on auto/country scans).
     let now_ts = now_millis();
-    let mut nodes_to_probe: Vec<String> = {
+    let (mut nodes_to_probe, skipped_quarantined): (Vec<String>, Vec<String>) = {
         let mut state = STATE.lock();
         if trigger == CycleTrigger::ManualScan {
             // Manual scan clears quarantine so recovered nodes are always rediscovered.
             state.quarantine.clear();
         }
-        let non_quarantined: Vec<String> = valid_pool
-            .iter()
-            .filter(|name| {
-                !scan_map.contains_key(name.as_str())
-                    && (force_manual_selection || name.as_str() != current_node.as_str())
-                    && (trigger == CycleTrigger::ManualScan || !is_quarantined_locked(&state, name, now_ts))
-            })
-            .cloned()
-            .collect();
-        if non_quarantined.is_empty() && scan_map.is_empty() {
-            // Fallback: if everything was quarantined, re-test the entire pool.
+        let mut active_candidates = Vec::new();
+        let mut quarantined_candidates = Vec::new();
+        for name in &valid_pool {
+            if scan_map.contains_key(name.as_str()) {
+                continue;
+            }
+            if !force_manual_selection && name.as_str() == current_node.as_str() {
+                continue;
+            }
+            if trigger != CycleTrigger::ManualScan && is_quarantined_locked(&state, name, now_ts) {
+                quarantined_candidates.push(name.clone());
+            } else {
+                active_candidates.push(name.clone());
+            }
+        }
+        if active_candidates.is_empty() && scan_map.is_empty() {
+            // Everything in pool was quarantined: re-test the entire pool once (will enter 60s full-outage backoff if still dead).
             state.quarantine.clear();
-            valid_pool.clone()
+            (valid_pool.clone(), Vec::new())
         } else {
-            non_quarantined
+            (active_candidates, quarantined_candidates)
         }
     };
 
@@ -1623,7 +1846,7 @@ async fn run_check_cycle(cfg: &WatchdogConfig, trigger: CycleTrigger) -> Result<
         scan_map.insert(n.clone(), *d);
     }
 
-    let effective_current_delay = if force_manual_selection {
+    let mut effective_current_delay = if force_manual_selection {
         scan_map.get(&current_node).copied().unwrap_or(0)
     } else {
         scan_map.insert(current_node.clone(), confirmed_current_delay);
@@ -1645,10 +1868,50 @@ async fn run_check_cycle(cfg: &WatchdogConfig, trigger: CycleTrigger) -> Result<
         state.last_scan_delays = scan_map.clone();
     }
 
-    let pool_results: Vec<(String, u32)> = valid_pool
+    let mut pool_results: Vec<(String, u32)> = valid_pool
         .iter()
         .map(|name| (name.clone(), scan_map.get(name).copied().unwrap_or(0)))
         .collect();
+
+    // If all probed nodes were unreachable and we skipped quarantined primary nodes,
+    // verify those quarantined nodes before declaring the entire primary country dead.
+    let mut all_pool_dead = effective_current_delay == 0
+        && pool_results
+            .iter()
+            .all(|(_, d)| *d == 0 || *d >= cfg.timeout_ms);
+    if all_pool_dead && !skipped_quarantined.is_empty() {
+        let extra_results = probe_nodes_bounded(&skipped_quarantined, &cfg.test_url, cfg.timeout_ms).await;
+        if handle::Handle::global().is_exiting() {
+            return Ok(());
+        }
+        tested_count = tested_count.saturating_add(u32::try_from(extra_results.len()).unwrap_or(u32::MAX));
+        for (n, d) in &extra_results {
+            scan_map.insert(n.clone(), *d);
+        }
+        {
+            let mut state = STATE.lock();
+            update_quarantine_and_standby_locked(
+                &mut state,
+                &scope_key,
+                &valid_pool,
+                &extra_results,
+                cfg.timeout_ms,
+                now_millis(),
+            );
+            state.last_scan_delays = scan_map.clone();
+        }
+        pool_results = valid_pool
+            .iter()
+            .map(|name| (name.clone(), scan_map.get(name).copied().unwrap_or(0)))
+            .collect();
+        if force_manual_selection {
+            effective_current_delay = scan_map.get(&current_node).copied().unwrap_or(0);
+        }
+        all_pool_dead = effective_current_delay == 0
+            && pool_results
+                .iter()
+                .all(|(_, d)| *d == 0 || *d >= cfg.timeout_ms);
+    }
 
     let (final_reason, trigger_label) = match trigger {
         CycleTrigger::CountrySwitch { from_tray } => (
@@ -1670,7 +1933,7 @@ async fn run_check_cycle(cfg: &WatchdogConfig, trigger: CycleTrigger) -> Result<
         CycleTrigger::PassiveFailure | CycleTrigger::Periodic => (reason, "auto"),
     };
 
-    let Some((best_node, best_delay)) = select_best_failover_candidate(
+    if let Some((best_node, best_delay)) = select_best_failover_candidate(
         &current_node,
         effective_current_delay,
         &pool_results,
@@ -1678,7 +1941,40 @@ async fn run_check_cycle(cfg: &WatchdogConfig, trigger: CycleTrigger) -> Result<
         cfg.timeout_ms,
         current_in_pool,
         force_manual_selection,
-    ) else {
+    ) {
+        {
+            let mut state = STATE.lock();
+            state.full_outage_until_ms = None;
+            state.full_outage_scope = None;
+        }
+        // Only close stale connections when old node is dead/timed out or when explicitly changing country.
+        // On high-latency switches while the old node is still alive, leave active streams undisturbed!
+        let should_close_stale = effective_current_delay == 0
+            || matches!(trigger, CycleTrigger::CountrySwitch { .. })
+            || !current_in_pool;
+
+        commit_failover_switch(
+            &target_group,
+            &current_node,
+            effective_current_delay,
+            &best_node,
+            best_delay,
+            final_reason,
+            trigger_label,
+            cfg.threshold_ms,
+            tested_count,
+            should_close_stale,
+        )
+        .await?;
+        return Ok(());
+    }
+
+    if !all_pool_dead {
+        {
+            let mut state = STATE.lock();
+            state.full_outage_until_ms = None;
+            state.full_outage_scope = None;
+        }
         logging!(
             info,
             Type::Core,
@@ -1688,27 +1984,193 @@ async fn run_check_cycle(cfg: &WatchdogConfig, trigger: CycleTrigger) -> Result<
             effective_current_delay
         );
         return Ok(());
-    };
+    }
 
-    // Only close stale connections when old node is dead/timed out or when explicitly changing country.
-    // On high-latency switches while the old node is still alive, leave active streams undisturbed!
-    let should_close_stale = effective_current_delay == 0
-        || matches!(trigger, CycleTrigger::CountrySwitch { .. })
-        || !current_in_pool;
+    // -------------------------------------------------------------------------
+    // Phase 3: Confirmed Primary Country Full Outage -> Sticky Fallback Country
+    // Guardrails: automatic trigger only, 30-min cooldown, 5s double-confirm, no auto-bounce.
+    // -------------------------------------------------------------------------
+    if !force_manual_selection
+        && cfg.mode == FailoverMode::Country
+        && !fallback_pools.is_empty()
+        && can_attempt_country_fallback(STATE.lock().last_country_fallback_at, now_millis())
+    {
+        tokio::select! {
+            biased;
+            () = handle::Handle::global().wait_for_exit() => return Ok(()),
+            () = tokio::time::sleep(COUNTRY_OUTAGE_CONFIRM_DELAY) => {}
+        }
 
-    commit_failover_switch(
-        &target_group,
-        &current_node,
-        effective_current_delay,
-        &best_node,
-        best_delay,
-        final_reason,
-        trigger_label,
-        cfg.threshold_ms,
-        tested_count,
-        should_close_stale,
-    )
-    .await?;
+        let mut confirm_sample: Vec<String> = Vec::with_capacity(COUNTRY_OUTAGE_CONFIRM_SAMPLE);
+        if current_in_pool {
+            confirm_sample.push(current_node.clone());
+        }
+        for name in &valid_pool {
+            if confirm_sample.len() >= COUNTRY_OUTAGE_CONFIRM_SAMPLE {
+                break;
+            }
+            if !confirm_sample.iter().any(|existing| existing == name) {
+                confirm_sample.push(name.clone());
+            }
+        }
+
+        let confirm_results = probe_nodes_bounded(&confirm_sample, &cfg.test_url, cfg.timeout_ms).await;
+        if handle::Handle::global().is_exiting() {
+            return Ok(());
+        }
+        tested_count = tested_count.saturating_add(u32::try_from(confirm_results.len()).unwrap_or(u32::MAX));
+        for (n, d) in &confirm_results {
+            scan_map.insert(n.clone(), *d);
+        }
+        {
+            let mut state = STATE.lock();
+            update_quarantine_and_standby_locked(
+                &mut state,
+                &scope_key,
+                &valid_pool,
+                &confirm_results,
+                cfg.timeout_ms,
+                now_millis(),
+            );
+            state.last_scan_delays = scan_map.clone();
+        }
+
+        if let Some((recovered_node, recovered_delay)) = confirm_results
+            .iter()
+            .filter(|(_, d)| *d > 0 && *d < cfg.timeout_ms)
+            .min_by_key(|(_, d)| *d)
+            .cloned()
+        {
+            {
+                let mut state = STATE.lock();
+                state.full_outage_until_ms = None;
+                state.full_outage_scope = None;
+                state.current_delay = Some(recovered_delay);
+                state.last_check_at = Some(now_millis());
+            }
+            if recovered_node != current_node {
+                commit_failover_switch(
+                    &target_group,
+                    &current_node,
+                    0,
+                    &recovered_node,
+                    recovered_delay,
+                    final_reason,
+                    "auto",
+                    cfg.threshold_ms,
+                    tested_count,
+                    true,
+                )
+                .await?;
+            }
+            return Ok(());
+        }
+
+        // Primary country confirmed 100% unreachable after 5s double-check: probe fallback countries in order.
+        for (fb_code, fb_nodes) in &fallback_pools {
+            let fb_results = probe_nodes_bounded(fb_nodes, &cfg.test_url, cfg.timeout_ms).await;
+            if handle::Handle::global().is_exiting() {
+                return Ok(());
+            }
+            tested_count = tested_count.saturating_add(u32::try_from(fb_results.len()).unwrap_or(u32::MAX));
+            let fb_scope = format!("{target_group}::country:{fb_code}");
+            for (n, d) in &fb_results {
+                scan_map.insert(n.clone(), *d);
+            }
+            {
+                let mut state = STATE.lock();
+                update_quarantine_and_standby_locked(
+                    &mut state,
+                    &fb_scope,
+                    fb_nodes,
+                    &fb_results,
+                    cfg.timeout_ms,
+                    now_millis(),
+                );
+                state.last_scan_delays = scan_map.clone();
+            }
+
+            if let Some((best_fb_node, best_fb_delay)) = fb_results
+                .iter()
+                .filter(|(_, d)| *d > 0 && *d < cfg.timeout_ms)
+                .min_by_key(|(_, d)| *d)
+                .cloned()
+            {
+                commit_failover_switch(
+                    &target_group,
+                    &current_node,
+                    0,
+                    &best_fb_node,
+                    best_fb_delay,
+                    "country_fallback",
+                    "auto",
+                    cfg.threshold_ms,
+                    tested_count,
+                    true,
+                )
+                .await?;
+
+                let old_primary = cfg.country.as_deref().unwrap_or("");
+                let rotated = rotate_fallback_countries(
+                    (!old_primary.is_empty()).then_some(old_primary),
+                    fb_code,
+                    &cfg.fallback_countries,
+                    true,
+                );
+                let fallback_ts = now_millis();
+                {
+                    let mut state = STATE.lock();
+                    state.degraded_from_country = (!old_primary.is_empty()).then(|| old_primary.to_owned());
+                    state.last_country_fallback_at = Some(fallback_ts);
+                    state.full_outage_until_ms = None;
+                    state.full_outage_scope = None;
+                    state.valid_pool_count = u32::try_from(fb_nodes.len()).unwrap_or(u32::MAX);
+                }
+
+                let persist_patch = IVerge {
+                    app_proxy_failover_country: Some(fb_code.clone().into()),
+                    app_proxy_failover_fallback_countries: Some(rotated.into_iter().map(Into::into).collect()),
+                    ..Default::default()
+                };
+                if let Err(err) = crate::feat::patch_verge(&persist_patch, false).await {
+                    logging!(
+                        warn,
+                        Type::Core,
+                        "Sticky country fallback switched to '{}' ({}) but failed to persist Verge config: {err:#}",
+                        fb_code,
+                        best_fb_node
+                    );
+                }
+                return Ok(());
+            }
+        }
+    }
+
+    if !force_manual_selection {
+        let backoff_until = now_millis().saturating_add(FULL_OUTAGE_BACKOFF_MS);
+        {
+            let mut state = STATE.lock();
+            state.full_outage_until_ms = Some(backoff_until);
+            state.full_outage_scope = Some(scope_key);
+        }
+        logging!(
+            info,
+            Type::Core,
+            "All {} pool node(s) unreachable ({} tested); entering {}s full-outage backoff (keeping '{}')",
+            valid_pool.len(),
+            tested_count,
+            FULL_OUTAGE_BACKOFF_MS / 1000,
+            current_node
+        );
+    } else {
+        logging!(
+            info,
+            Type::Core,
+            "Node failover scan completed ({} tested); no healthy node found, keeping current node '{}' (0ms)",
+            tested_count,
+            current_node
+        );
+    }
 
     Ok(())
 }
@@ -1780,11 +2242,65 @@ async fn commit_failover_switch(
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_DELAY_TIMEOUT_MS, FailoverState, QUARANTINE_FAILURE_THRESHOLD, aggregate_delay_samples,
-        country_flag_emoji, detect_node_country_code, effective_interval_secs, effective_threshold_ms,
-        effective_timeout_ms, is_active_proxy_dial_failure, is_quarantined_locked, normalize_country_code,
-        normalize_pool_nodes, select_best_failover_candidate, update_quarantine_and_standby_locked,
+        COUNTRY_FALLBACK_COOLDOWN_MS, DEFAULT_DELAY_TIMEOUT_MS, FULL_OUTAGE_BACKOFF_MS, FailoverState,
+        QUARANTINE_FAILURE_THRESHOLD, aggregate_delay_samples, can_attempt_country_fallback, country_flag_emoji,
+        detect_node_country_code, effective_interval_secs, effective_threshold_ms, effective_timeout_ms,
+        is_active_proxy_dial_failure, is_full_outage_backoff_active, is_quarantined_locked, normalize_country_code,
+        normalize_fallback_countries, normalize_pool_nodes, rotate_fallback_countries, select_best_failover_candidate,
+        update_quarantine_and_standby_locked,
     };
+
+    #[test]
+    fn fallback_countries_normalize_dedupe_exclude_primary_and_cap_at_two() {
+        let raw = vec!["jp", "uk", "us", "GB", "sg", "de"];
+        assert_eq!(
+            normalize_fallback_countries(Some("JP"), &raw),
+            vec!["GB".to_owned(), "US".to_owned()]
+        );
+        assert_eq!(
+            normalize_fallback_countries(Some("US"), &["us", "  ", "sg"]),
+            vec!["SG".to_owned()]
+        );
+    }
+
+    #[test]
+    fn rotate_fallback_countries_swaps_symmetrically_and_preserves_unrelated_switches() {
+        // Two-country pair: JP -> US (auto-degrade), then manual return US -> JP restores JP -> [US].
+        let degraded = rotate_fallback_countries(Some("JP"), "US", &["US".to_owned()], true);
+        assert_eq!(degraded, vec!["JP".to_owned()]);
+        let returned = rotate_fallback_countries(Some("US"), "JP", &degraded, false);
+        assert_eq!(returned, vec!["US".to_owned()]);
+
+        // Three-country chain: JP -> [US, SG] degrades to US -> [SG, JP] (untouched SG first);
+        // manual return to JP restores JP -> [US, SG].
+        let degraded3 = rotate_fallback_countries(
+            Some("JP"),
+            "US",
+            &["US".to_owned(), "SG".to_owned()],
+            true,
+        );
+        assert_eq!(degraded3, vec!["SG".to_owned(), "JP".to_owned()]);
+        let returned3 = rotate_fallback_countries(Some("US"), "JP", &degraded3, false);
+        assert_eq!(returned3, vec!["US".to_owned(), "SG".to_owned()]);
+
+        // Unrelated manual switch (JP -> DE while fallback is [US]) preserves [US].
+        let unrelated = rotate_fallback_countries(Some("JP"), "DE", &["US".to_owned()], false);
+        assert_eq!(unrelated, vec!["US".to_owned()]);
+    }
+
+    #[test]
+    fn full_outage_backoff_and_country_fallback_cooldown_guard_correctly() {
+        let scope = "AI::country:JP";
+        let now = 1_000_000;
+        let until = now + FULL_OUTAGE_BACKOFF_MS;
+        assert!(is_full_outage_backoff_active(Some(until), Some(scope), scope, now + 5_000));
+        assert!(!is_full_outage_backoff_active(Some(until), Some(scope), "AI::country:US", now + 5_000));
+        assert!(!is_full_outage_backoff_active(Some(until), Some(scope), scope, until));
+
+        assert!(can_attempt_country_fallback(None, now));
+        assert!(!can_attempt_country_fallback(Some(now), now + COUNTRY_FALLBACK_COOLDOWN_MS - 1));
+        assert!(can_attempt_country_fallback(Some(now), now + COUNTRY_FALLBACK_COOLDOWN_MS));
+    }
 
     #[test]
     fn detects_countries_from_flags_keywords_and_iso_tokens_without_false_positives() {

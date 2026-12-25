@@ -62,6 +62,8 @@ export const NodeFailoverLogDialog = ({
         })
       case 'country_switch':
         return t('home.components.appProxyHome.failoverReasonCountrySwitch')
+      case 'country_fallback':
+        return t('home.components.appProxyHome.failoverReasonCountryFallback')
       case 'not_in_pool':
         return t('home.components.appProxyHome.failoverReasonNotInPool')
       default:
@@ -144,7 +146,8 @@ export const NodeFailoverLogDialog = ({
             const isTray = entry.trigger === 'tray'
             const reasonColor = isSevere
               ? theme.palette.error.main
-              : entry.reason === 'high_latency'
+              : entry.reason === 'high_latency' ||
+                  entry.reason === 'country_fallback'
                 ? theme.palette.warning.main
                 : readablePrimary
             const triggerLabel = isTray

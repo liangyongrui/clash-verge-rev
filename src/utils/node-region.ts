@@ -216,6 +216,38 @@ export function detectNodeCountryCode(name: string): string | null {
   return null
 }
 
+export const MAX_FALLBACK_COUNTRIES = 2
+
+const AI_RESTRICTED_COUNTRIES: ReadonlySet<string> = new Set([
+  'HK',
+  'MO',
+  'RU',
+])
+
+export function isAiRestrictedCountry(
+  code: string | null | undefined,
+): boolean {
+  const norm = normalizeCountryCode(code)
+  return norm !== null && AI_RESTRICTED_COUNTRIES.has(norm)
+}
+
+export function normalizeFallbackCountries(
+  primary: string | null | undefined,
+  raw: readonly string[] | null | undefined,
+): string[] {
+  const primaryNorm = normalizeCountryCode(primary)
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const item of raw ?? []) {
+    const code = normalizeCountryCode(item)
+    if (!code || code === primaryNorm || seen.has(code)) continue
+    seen.add(code)
+    result.push(code)
+    if (result.length >= MAX_FALLBACK_COUNTRIES) break
+  }
+  return result
+}
+
 export interface CountryPoolSummary {
   code: string
   flag: string

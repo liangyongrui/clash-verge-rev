@@ -149,6 +149,11 @@ export const AppProxyHomeView = ({
   const failoverCountry = (verge?.app_proxy_failover_country ?? '')
     .trim()
     .toUpperCase()
+  const failoverFallbackCountries = useMemo(
+    () =>
+      (verge?.app_proxy_failover_fallback_countries ?? []).filter(Boolean),
+    [verge?.app_proxy_failover_fallback_countries],
+  )
   const failoverNodes = useMemo(
     () => (verge?.app_proxy_failover_nodes ?? []).filter(Boolean),
     [verge?.app_proxy_failover_nodes],
@@ -832,6 +837,7 @@ export const AppProxyHomeView = ({
               failoverEnabled={failoverEnabled}
               failoverMode={failoverMode}
               failoverCountry={failoverCountry}
+              failoverFallbackCountries={failoverFallbackCountries}
               failoverNodes={failoverNodes}
               failoverThresholdMs={failoverThresholdMs}
               onGroupChange={handleGroupChange}

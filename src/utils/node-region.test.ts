@@ -6,7 +6,9 @@ import {
   detectNodeCountryCode,
   getCountryDisplayName,
   groupNodesByCountry,
+  isAiRestrictedCountry,
   normalizeCountryCode,
+  normalizeFallbackCountries,
 } from './node-region'
 
 describe('node-region country detection and grouping', () => {
@@ -43,5 +45,17 @@ describe('node-region country detection and grouping', () => {
       ['SG', 1, null],
       ['US', 1, 240],
     ])
+  })
+
+  test('normalizes fallback countries and flags AI-restricted regions', () => {
+    expect(
+      normalizeFallbackCountries('JP', ['jp', 'uk', 'us', 'GB', 'sg']),
+    ).toEqual(['GB', 'US'])
+    expect(normalizeFallbackCountries('US', ['us', '', 'sg'])).toEqual(['SG'])
+    expect(isAiRestrictedCountry('HK')).toBe(true)
+    expect(isAiRestrictedCountry('mo')).toBe(true)
+    expect(isAiRestrictedCountry('RU')).toBe(true)
+    expect(isAiRestrictedCountry('JP')).toBe(false)
+    expect(isAiRestrictedCountry('US')).toBe(false)
   })
 })

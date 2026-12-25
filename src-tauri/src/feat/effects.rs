@@ -103,6 +103,7 @@ verge_registry! {
     app_proxy_failover_enabled => ([TrayMenu], AfterCommit [SyncFailoverWatchdog]);
     app_proxy_failover_mode => ([TrayMenu], AfterCommit [SyncFailoverWatchdog]);
     app_proxy_failover_country => ([TrayMenu], AfterCommit [SyncFailoverWatchdog]);
+    app_proxy_failover_fallback_countries => ([TrayMenu], AfterCommit [SyncFailoverWatchdog]);
     app_proxy_failover_nodes => (AfterCommit SyncFailoverWatchdog);
     app_proxy_failover_threshold_ms => (AfterCommit SyncFailoverWatchdog);
     app_proxy_failover_interval_secs => (AfterCommit SyncFailoverWatchdog);
