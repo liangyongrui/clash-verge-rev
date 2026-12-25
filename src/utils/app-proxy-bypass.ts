@@ -1,4 +1,6 @@
-export const APP_PROXY_DNS_OUTBOUND = '__tunless_dns__'
+import type { InstalledAppInfo } from '@/services/bindings'
+
+const APP_PROXY_DNS_OUTBOUND = '__tunless_dns__'
 const APP_PROXY_OUTBOUND_ALIAS = '__tunless_outbound__'
 
 export function isInternalAppProxyGroup(name?: string | null): boolean {
@@ -191,4 +193,31 @@ export function parseBypassEntries(raw: string): {
   }
 
   return { valid, invalid }
+}
+
+export function resolveAppPathInput(
+  rawInput: string,
+  installedApps: readonly InstalledAppInfo[],
+): string {
+  const raw = rawInput.trim()
+  if (!raw) return ''
+  const matched = installedApps.find(
+    (app) => app.path === raw || app.name.toLowerCase() === raw.toLowerCase(),
+  )
+  return (matched ? matched.path : raw).replace(/\/+$/, '')
+}
+
+export function mergeUniqueEntries(
+  existing: readonly string[],
+  incoming: readonly string[],
+): string[] {
+  const seen = new Set(existing)
+  const next = [...existing]
+  for (const item of incoming) {
+    if (item && !seen.has(item)) {
+      seen.add(item)
+      next.push(item)
+    }
+  }
+  return next
 }

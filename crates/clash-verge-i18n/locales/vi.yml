@@ -67,6 +67,9 @@ tray:
   proxies: Proxy
   systemProxy: Proxy hệ thống
   tunMode: Chế độ TUN
+  appProxy: Proxy ứng dụng (không TUN)
+  countryExit: Quốc gia thoát
+  fallbackTag: Dự phòng
   closeAllConnections: Đóng tất cả kết nối
   lightweightMode: Chế độ nhẹ
   copyEnv: Sao chép biến môi trường
@@ -84,4 +87,5 @@ tray:
   tooltip:
     systemProxy: Proxy hệ thống
     tun: TUN
+    appProxy: Proxy ứng dụng
     profile: Cấu hình

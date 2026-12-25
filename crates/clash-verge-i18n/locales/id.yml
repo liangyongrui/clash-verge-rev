@@ -67,6 +67,9 @@ tray:
   proxies: Proksi
   systemProxy: Proksi Sistem
   tunMode: Mode TUN
+  appProxy: Proxy Aplikasi (tanpa TUN)
+  countryExit: Negara Keluar
+  fallbackTag: Cadangan
   closeAllConnections: Tutup Semua Koneksi
   lightweightMode: Mode Ringan
   copyEnv: Salin Variabel Lingkungan
@@ -84,4 +87,5 @@ tray:
   tooltip:
     systemProxy: Proksi Sistem
     tun: TUN
+    appProxy: Proxy Aplikasi
     profile: Profil

@@ -81,6 +81,15 @@ export const createEventBus = (deps: BusHandlerDeps) => {
       if (payload.mode !== 'NotRunning') forgetShownStartupError()
     },
     'verge://pending-failures-changed': () => deps.readPendingFailures(),
+    'verge://app-proxy-status-changed': () =>
+      deps.revalidateKeys(['getAppProxyStatus']),
+    'verge://failover-status-changed': () =>
+      deps.revalidateKeys(['getNodeFailoverStatus']),
+    'verge://domain-traffic-updated': () => {
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+        deps.revalidateKeys(['getDomainTrafficSnapshot'])
+      }
+    },
     [TEST_ALL_EVENT]: () => deps.dispatch({ type: 'testAll/requested' }),
   }
 

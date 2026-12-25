@@ -209,7 +209,10 @@ export function detectNodeCountryCode(name: string): string | null {
   const tokens = name.split(/[^A-Za-z]+/)
   for (const token of tokens) {
     if (token.length < 2 || token.length > 3) continue
-    const mapped = TOKEN_ISO_MAP[token.toUpperCase()]
+    // Require exact uppercase for 2-letter ISO codes so English words like "No", "My", "It"
+    // do not false-match Norway/Malaysia/Italy.
+    const lookupKey = token.length === 2 ? token : token.toUpperCase()
+    const mapped = TOKEN_ISO_MAP[lookupKey]
     if (mapped) return mapped
   }
 

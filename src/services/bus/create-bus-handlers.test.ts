@@ -198,3 +198,15 @@ it('explains a startup core rejection instead of the generic fallback notice', a
     0,
   )
 })
+
+it('revalidates app proxy and failover status queries on backend push events', async () => {
+  const bus = await mountBus()
+
+  bus.handlers['verge://app-proxy-status-changed'](null)
+  bus.handlers['verge://failover-status-changed'](null)
+  bus.handlers['verge://domain-traffic-updated'](null)
+
+  expect(revalidateQueries).toHaveBeenCalledWith([['getAppProxyStatus']])
+  expect(revalidateQueries).toHaveBeenCalledWith([['getNodeFailoverStatus']])
+  expect(revalidateQueries).toHaveBeenCalledWith([['getDomainTrafficSnapshot']])
+})

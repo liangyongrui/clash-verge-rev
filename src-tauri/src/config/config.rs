@@ -92,6 +92,32 @@ impl Config {
         Ok(())
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) async fn ensure_macos_rule_mode_if_non_tun(notify_clash: bool) {
+        let clash = Self::clash().await;
+        let current_mode = clash
+            .data_arc()
+            .get_mode()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if current_mode != "rule" {
+            let mut mode_patch = serde_yaml_ng::Mapping::new();
+            mode_patch.insert("mode".into(), "rule".into());
+            clash.edit_draft(|draft| draft.patch_config(&mode_patch));
+            clash.apply();
+            if let Err(err) = clash.data_arc().save_config().await {
+                logging!(
+                    warn,
+                    Type::Config,
+                    "Failed to persist macOS rule mode reset: {err:#}"
+                );
+            }
+            if notify_clash {
+                Handle::refresh_clash();
+            }
+        }
+    }
+
     pub(crate) async fn disable_tun_and_persist() -> Result<()> {
         let verge = Self::verge().await;
         verge.edit_draft(|draft| {
@@ -100,28 +126,7 @@ impl Config {
         verge.apply();
         verge.data_arc().save_file().await?;
         #[cfg(target_os = "macos")]
-        {
-            let clash = Self::clash().await;
-            let current_mode = clash
-                .data_arc()
-                .get_mode()
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            if current_mode != "rule" {
-                let mut mode_patch = serde_yaml_ng::Mapping::new();
-                mode_patch.insert("mode".into(), "rule".into());
-                clash.edit_draft(|draft| draft.patch_config(&mode_patch));
-                clash.apply();
-                if let Err(err) = clash.data_arc().save_config().await {
-                    logging!(
-                        warn,
-                        Type::Config,
-                        "Failed to persist rule mode reset after disabling macOS TUN: {err:#}"
-                    );
-                }
-                Handle::refresh_clash();
-            }
-        }
+        Self::ensure_macos_rule_mode_if_non_tun(true).await;
         Handle::refresh_verge();
         let _ = tray::Tray::global().update_menu().await;
         Ok(())

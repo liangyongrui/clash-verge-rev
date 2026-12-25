@@ -434,6 +434,7 @@ impl CoreManager {
                 tracing::Span::current().record("readiness_generation", self.current_core_readiness_generation());
                 self.apply_proxy_after_start().await?;
                 crate::core::app_proxy::request_resync_if_enabled();
+                crate::core::node_failover::notify_core_restarted();
                 Ok(())
             }
             .await;
@@ -494,6 +495,7 @@ impl CoreManager {
                 tracing::Span::current().record("readiness_generation", self.current_core_readiness_generation());
                 self.apply_proxy_after_start().await?;
                 crate::core::app_proxy::request_resync_if_enabled();
+                crate::core::node_failover::notify_core_restarted();
                 Ok(())
             },
         )
@@ -792,6 +794,7 @@ impl CoreManager {
         self.restart_core_during_config_update().await?;
         drop(_config_update);
         crate::core::app_proxy::resync_if_enabled().await;
+        crate::core::node_failover::notify_core_restarted();
         Ok(())
     }
 

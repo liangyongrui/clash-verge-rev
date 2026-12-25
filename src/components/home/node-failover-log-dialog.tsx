@@ -66,8 +66,12 @@ export const NodeFailoverLogDialog = ({
         return t('home.components.appProxyHome.failoverReasonCountryFallback')
       case 'not_in_pool':
         return t('home.components.appProxyHome.failoverReasonNotInPool')
-      default:
+      case 'manual':
         return t('home.components.appProxyHome.failoverReasonManual')
+      default: {
+        const _exhaustive: never = entry.reason
+        return _exhaustive
+      }
     }
   }
 

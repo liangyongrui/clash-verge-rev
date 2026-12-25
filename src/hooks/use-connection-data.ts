@@ -1,31 +1,10 @@
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import { type ConnectionFrame, MihomoWebSocket } from 'tauri-plugin-mihomo-api'
-
-import { drainBackgroundDomainTraffic } from '@/services/cmds'
-import {
-  ingestConnectionsSnapshot,
-  mergeBackgroundDomainTraffic,
-} from '@/services/domain-traffic'
 
 const MAX_CLOSED_CONNS_NUM = 500
 const CONNECTION_UPDATE_THROTTLE_MS = 500
 const HIDDEN_CONNECTION_UPDATE_THROTTLE_MS = 2_000
 const CONNECTION_RECONNECT_DELAY_MS = 1_000
-
-let backgroundDrainPromise: Promise<void> | null = null
-
-const ensureBackgroundDomainTrafficDrained = () => {
-  if (!backgroundDrainPromise) {
-    backgroundDrainPromise = drainBackgroundDomainTraffic()
-      .then((drain) => {
-        if (drain.deltas.length > 0 || drain.activeBaselines.length > 0) {
-          mergeBackgroundDomainTraffic(drain)
-        }
-      })
-      .catch(() => {})
-  }
-  return backgroundDrainPromise
-}
 
 type ConnectionMetadata = IConnectionsItem['metadata']
 type ConnectionListener = () => void
@@ -273,8 +252,6 @@ const flushPendingMessage = () => {
 
   lastFlushAt = Date.now()
 
-  ingestConnectionsSnapshot(payload.connections ?? [])
-
   const nextData = mergeConnectionSnapshot(payload, connectionData)
   if (nextData === connectionData) return
   connectionData = nextData
@@ -409,12 +386,7 @@ const handleSummary = (payload: ConnectionSummaryPayload) => {
 
 const connectionSupervisor = createSocketSupervisor({
   listeners: connectionListeners,
-  connectSocket: async () => {
-    // Always merge lightweight-mode deltas and active baselines before the first
-    // WebSocket frame can arrive, regardless of which route mounts first.
-    await ensureBackgroundDomainTrafficDrained()
-    return MihomoWebSocket.connect_connections()
-  },
+  connectSocket: () => MihomoWebSocket.connect_connections(),
   onData: enqueueConnectionMessage,
   closeLogLabel: 'connection',
   onIdle: clearPendingMessage,
@@ -478,13 +450,6 @@ export const useConnectionData = (options?: { enabled?: boolean }) => {
     response,
     clearClosedConnections,
   }
-}
-
-export const useBackgroundConnectionTracker = () => {
-  useEffect(() => {
-    const noop = () => {}
-    return subscribeConnectionData(noop)
-  }, [])
 }
 
 export const useConnectionSummaryData = (options?: { enabled?: boolean }) => {

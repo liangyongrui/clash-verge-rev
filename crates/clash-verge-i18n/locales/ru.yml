@@ -67,6 +67,9 @@ tray:
   proxies: Прокси
   systemProxy: Системный прокси
   tunMode: Режим TUN
+  appProxy: Прокси приложений (без TUN)
+  countryExit: Страна выхода
+  fallbackTag: Резерв
   closeAllConnections: Закрыть все соединения
   lightweightMode: Легкий режим
   copyEnv: Копировать переменные среды
@@ -84,4 +87,5 @@ tray:
   tooltip:
     systemProxy: Системный прокси
     tun: TUN
+    appProxy: Прокси приложений
     profile: Профиль

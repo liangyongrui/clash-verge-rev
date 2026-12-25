@@ -145,6 +145,7 @@ pub(crate) async fn run_exit_cleanup_flow(stop_failed_notice: NoticeStatus) -> C
     handle::Handle::global().set_is_exiting();
 
     Config::apply_all_and_save_file().await;
+    crate::core::domain_traffic::flush_persisted_now();
 
     let cleanup_result = clean_async().await;
 

@@ -176,7 +176,6 @@ fn begin_lightweight_mode() -> bool {
         return false;
     }
     record_state_and_log(LightweightState::In);
-    crate::core::domain_traffic::start_background_collector();
     WindowManager::destroy_main_window();
     true
 }
@@ -192,7 +191,6 @@ pub async fn exit_lightweight_mode() -> bool {
         return false;
     }
     record_state_and_log(LightweightState::Exiting);
-    crate::core::domain_traffic::stop_background_collector();
     WindowManager::show_main_window().await;
     let generation = TIMER_GENERATION.load(Ordering::Acquire);
     if auto_light_weight_is_enabled().await {

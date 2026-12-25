@@ -25,6 +25,7 @@ pub(super) type Effects = BTreeSet<Effect>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum AfterCommit {
     BackupSettings,
+    SyncAppProxy,
     CloseBypassedConnections,
     FlushAppProxyDns,
     SyncFailoverWatchdog,
@@ -94,11 +95,11 @@ verge_registry! {
     sysproxy_tray_icon => [TrayIcon];
     tun_tray_icon => [TrayIcon];
     enable_tun_mode => Tun;
-    enable_app_proxy_mode => ([ClashConfig, AppProxy, TrayMenu, TrayTooltip, TrayIcon], AfterCommit [SyncFailoverWatchdog]);
-    app_proxy_apps => [ClashConfig, AppProxy, TrayMenu, TrayTooltip, TrayIcon];
+    enable_app_proxy_mode => ([ClashConfig, AppProxy, TrayMenu, TrayTooltip, TrayIcon], AfterCommit [SyncAppProxy, SyncFailoverWatchdog]);
+    app_proxy_apps => ([ClashConfig, AppProxy, TrayMenu, TrayTooltip, TrayIcon], AfterCommit [SyncAppProxy, SyncFailoverWatchdog]);
     app_proxy_group => ([ClashConfig, TrayMenu], AfterCommit [SyncFailoverWatchdog]);
     app_proxy_direct_cn => ([ClashConfig], AfterCommit [FlushAppProxyDns]);
-    app_proxy_bypass_domains => ([ClashConfig, AppProxy], AfterCommit [CloseBypassedConnections]);
+    app_proxy_bypass_domains => ([ClashConfig], AfterCommit [SyncAppProxy, CloseBypassedConnections]);
     app_proxy_preserve_profile_rules => [ClashConfig];
     app_proxy_failover_enabled => ([TrayMenu], AfterCommit [SyncFailoverWatchdog]);
     app_proxy_failover_mode => ([TrayMenu], AfterCommit [SyncFailoverWatchdog]);
@@ -106,7 +107,6 @@ verge_registry! {
     app_proxy_failover_fallback_countries => ([TrayMenu], AfterCommit [SyncFailoverWatchdog]);
     app_proxy_failover_nodes => (AfterCommit SyncFailoverWatchdog);
     app_proxy_failover_threshold_ms => (AfterCommit SyncFailoverWatchdog);
-    app_proxy_failover_interval_secs => (AfterCommit SyncFailoverWatchdog);
     enable_auto_launch => [Autostart];
     enable_silent_start => NoEffect;
     enable_system_proxy => [SystemProxy, TrayMenu, TrayTooltip, TrayIcon];
@@ -293,9 +293,16 @@ mod tests {
         let bypass_plan = verge_effects(&bypass);
         assert_eq!(
             bypass_plan.before_commit,
-            [Effect::ClashConfig, Effect::AppProxy].into_iter().collect::<Effects>()
+            [Effect::ClashConfig].into_iter().collect::<Effects>()
         );
+        assert!(bypass_plan.after_commit.contains(&AfterCommit::SyncAppProxy));
         assert!(bypass_plan.after_commit.contains(&AfterCommit::CloseBypassedConnections));
+
+        let app_proxy_toggle = verge_patch(|p| p.enable_app_proxy_mode = Some(true));
+        let app_proxy_plan = verge_effects(&app_proxy_toggle);
+        assert!(app_proxy_plan.before_commit.contains(&Effect::AppProxy));
+        assert!(app_proxy_plan.after_commit.contains(&AfterCommit::SyncAppProxy));
+        assert!(app_proxy_plan.after_commit.contains(&AfterCommit::SyncFailoverWatchdog));
 
         let direct_cn = verge_patch(|p| p.app_proxy_direct_cn = Some(true));
         let direct_cn_plan = verge_effects(&direct_cn);

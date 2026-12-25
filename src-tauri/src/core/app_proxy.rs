@@ -5,18 +5,22 @@ use anyhow::{Context as _, Result, anyhow};
 use clash_verge_logging::{Type, logging};
 use clash_verge_task::retry::{RetryError, RetryPolicy, retry};
 use clash_verge_task::scheduled_task::{self, CoalescingJob};
+use clash_verge_task::watch_task;
+use parking_lot::Mutex as SyncMutex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
+use std::mem::DropGuard;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroUsize;
 use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::path::PathBuf;
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::net::TcpStream;
 use tokio::process::Command;
-use tokio::sync::Mutex;
-use tokio::time::{Duration, sleep, timeout};
+use tokio::sync::{Mutex, watch};
+use tokio::time::{Duration, Instant, sleep, timeout};
 
 pub const APP_PROXY_DNS_OUTBOUND: &str = "__tunless_dns__";
 pub const APP_PROXY_OUTBOUND_ALIAS: &str = "__tunless_outbound__";
@@ -31,13 +35,35 @@ const START_TIMEOUT: Duration = Duration::from_secs(35);
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const UPSTREAM_WAIT_ATTEMPTS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(14);
 const UPSTREAM_WAIT_INTERVAL: Duration = Duration::from_millis(200);
+const HEALTH_CHECK_INITIAL_DELAY: Duration = Duration::from_secs(10);
+const HEALTH_CHECK_INTERVAL: Duration = Duration::from_secs(20);
+const HEALTH_SELF_HEAL_COOLDOWN: Duration = Duration::from_secs(60);
 
 static APP_PROXY_SYNC_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+static SYNCING: AtomicBool = AtomicBool::new(false);
+static LAST_SYNC_ERROR: LazyLock<SyncMutex<Option<String>>> = LazyLock::new(|| SyncMutex::new(None));
+
+static SYNC_JOB: LazyLock<CoalescingJob> = LazyLock::new(|| {
+    AsyncHandler::start_driver(scheduled_task::coalescing(sync_from_config_background, || {
+        logging!(error, Type::Core, "app proxy coalesced sync panicked");
+    }))
+});
 
 static RESYNC_JOB: LazyLock<CoalescingJob> = LazyLock::new(|| {
     AsyncHandler::start_driver(scheduled_task::coalescing(resync_if_enabled, || {
         logging!(error, Type::Core, "app proxy coalesced resync panicked");
     }))
+});
+
+static HEALTH_SUPERVISOR_TX: LazyLock<watch::Sender<Option<()>>> = LazyLock::new(|| {
+    let (tx, rx) = watch::channel::<Option<()>>(None);
+    AsyncHandler::spawn(move || async move {
+        watch_task::run(rx, run_health_supervisor, |()| {
+            logging!(error, Type::Core, "app proxy health supervisor panicked");
+        })
+        .await;
+    });
+    tx
 });
 
 fn tunless_command() -> Command {
@@ -50,21 +76,16 @@ fn tunless_command() -> Command {
 pub struct InstalledAppInfo {
     pub name: String,
     pub path: String,
-    pub bundle_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct AppProxyStatus {
-    pub supported: bool,
     pub tunless_installed: bool,
     pub tunless_path: String,
-    pub enabled: bool,
     pub running: bool,
-    pub status: String,
+    pub syncing: bool,
     pub capture: Option<String>,
     pub upstream: Option<String>,
-    pub apps: Vec<String>,
-    pub target_group: Option<String>,
     pub error: Option<String>,
 }
 
@@ -83,6 +104,24 @@ pub fn is_tunless_installed() -> bool {
     is_supported() && Path::new(TUNLESS_BINARY_PATH).is_file()
 }
 
+/// Unified mutually-exclusive proxy execution mode derived from Verge settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EffectiveProxyMode {
+    AppProxy,
+    GlobalTun,
+    Standard,
+}
+
+pub fn effective_proxy_mode(verge: &IVerge) -> EffectiveProxyMode {
+    if is_app_proxy_active(verge) {
+        EffectiveProxyMode::AppProxy
+    } else if verge.enable_tun_mode.unwrap_or(false) {
+        EffectiveProxyMode::GlobalTun
+    } else {
+        EffectiveProxyMode::Standard
+    }
+}
+
 pub fn is_app_proxy_active(verge: &IVerge) -> bool {
     is_supported()
         && verge.enable_app_proxy_mode.unwrap_or(false)
@@ -90,6 +129,51 @@ pub fn is_app_proxy_active(verge: &IVerge) -> bool {
             .app_proxy_apps
             .as_deref()
             .is_some_and(|list| !normalize_app_entries(list).is_empty())
+}
+
+/// Resolves the active outbound Selector proxy group deterministically across
+/// `feat::proxy`, `node_failover`, and macOS tray country menu.
+pub fn resolve_active_selector_group<'a, S: AsRef<str>>(
+    proxies: &'a tauri_plugin_mihomo::models::Proxies,
+    ordered_group_names: &'a [S],
+    configured_group: Option<&'a str>,
+    prefer_global: bool,
+) -> Option<&'a str> {
+    use tauri_plugin_mihomo::models::ProxyType;
+
+    let is_selector = |name: &str| {
+        name != APP_PROXY_OUTBOUND_ALIAS
+            && name != APP_PROXY_DNS_OUTBOUND
+            && proxies
+                .proxies
+                .get(name)
+                .is_some_and(|p| p.proxy_type == ProxyType::Selector)
+    };
+
+    if prefer_global && is_selector("GLOBAL") {
+        return Some("GLOBAL");
+    }
+    if let Some(req) = configured_group.map(str::trim).filter(|s| !s.is_empty())
+        && is_selector(req)
+    {
+        return Some(req);
+    }
+    if let Some(first) = ordered_group_names
+        .iter()
+        .map(AsRef::as_ref)
+        .find(|name| *name != "GLOBAL" && is_selector(name))
+    {
+        return Some(first);
+    }
+
+    let mut fallback_names: Vec<&str> = proxies
+        .proxies
+        .keys()
+        .map(String::as_str)
+        .filter(|name| *name != "GLOBAL" && is_selector(name))
+        .collect();
+    fallback_names.sort_unstable();
+    fallback_names.first().copied()
 }
 
 /// Convert a user-selected entry into a Tunless `--include-process` glob pattern.
@@ -397,43 +481,22 @@ async fn wait_for_upstream_ready(port: u16) -> Result<()> {
     })
 }
 
-pub async fn get_status() -> AppProxyStatus {
-    let verge = Config::verge().await.data_arc();
-    get_status_for_verge(&verge).await
+fn is_capture_degraded(capture: Option<&str>) -> bool {
+    capture.is_some_and(|c| {
+        let lower = c.to_ascii_lowercase();
+        lower.contains("degraded") || lower.contains("paused")
+    })
 }
 
-async fn get_status_for_verge(verge: &IVerge) -> AppProxyStatus {
-    let supported = is_supported();
-    let apps = verge
-        .app_proxy_apps
-        .as_deref()
-        .map_or_default(normalize_app_entries);
-    let enabled = supported && verge.enable_app_proxy_mode.unwrap_or(false) && !apps.is_empty();
-    let target_group = verge
-        .app_proxy_group
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-
+pub async fn get_status() -> AppProxyStatus {
     let tunless_installed = is_tunless_installed();
     let mut result = AppProxyStatus {
-        supported,
         tunless_installed,
         tunless_path: TUNLESS_BINARY_PATH.to_owned(),
-        enabled,
         running: false,
-        status: if !supported {
-            "unsupported".to_owned()
-        } else if !tunless_installed {
-            "not_installed".to_owned()
-        } else {
-            "disconnected".to_owned()
-        },
+        syncing: SYNCING.load(Ordering::Acquire),
         capture: None,
         upstream: None,
-        apps,
-        target_group,
         error: None,
     };
 
@@ -447,7 +510,6 @@ async fn get_status_for_verge(verge: &IVerge) -> AppProxyStatus {
             if let Ok(parsed) = serde_json::from_str::<TunlessStatusJson>(&stdout) {
                 let state = parsed.status.unwrap_or_else(|| "disconnected".to_owned());
                 result.running = state == "connected";
-                result.status = state;
                 result.capture = parsed.capture;
                 result.upstream = parsed.upstream;
             } else if !output.status.success() {
@@ -467,32 +529,62 @@ async fn get_status_for_verge(verge: &IVerge) -> AppProxyStatus {
         }
     }
 
+    if !result.running && result.error.is_none() {
+        result.error = LAST_SYNC_ERROR.lock().clone();
+    }
+
     result
 }
 
-/// Sync Tunless from the committed Verge configuration, serialized under `CONFIG_WRITE_LOCK`.
+/// Fast pre-commit check run inside config transactions without spawning `Tunless` or blocking `CONFIG_WRITE_LOCK`.
+pub(crate) async fn validate_draft_in_tx() -> Result<()> {
+    if !is_supported() || handle::Handle::global().is_exiting() {
+        return Ok(());
+    }
+    let verge = Config::verge().await.latest_arc();
+    if is_app_proxy_active(&verge) && !is_tunless_installed() {
+        return Err(anyhow!(
+            "Tunless.app is not installed at {TUNLESS_BINARY_PATH}. Please install Tunless.app first."
+        ));
+    }
+    Ok(())
+}
+
+/// Start or stop the background Tunless health supervisor to match committed Verge config.
+pub fn sync_health_supervisor(verge: &IVerge) {
+    let desired = (is_app_proxy_active(verge) && !handle::Handle::global().is_exiting()).then_some(());
+    if *HEALTH_SUPERVISOR_TX.borrow() != desired {
+        let _ = HEALTH_SUPERVISOR_TX.send(desired);
+    }
+}
+
+/// Schedule a coalesced asynchronous reconciliation of Tunless against committed Verge config.
+/// Runs outside `CONFIG_WRITE_LOCK` so 35s Network Extension activations never block other config edits.
+pub fn request_sync_from_config() {
+    if !is_supported() || handle::Handle::global().is_exiting() {
+        return;
+    }
+    SYNC_JOB.request();
+}
+
+async fn sync_from_config_background() {
+    if let Err(err) = sync_from_config().await {
+        logging!(warn, Type::Core, "Background Tunless app proxy sync failed: {err:#}");
+    }
+}
+
+/// Sync Tunless from the committed Verge configuration, serialized under `APP_PROXY_SYNC_LOCK`
+/// (never holding `CONFIG_WRITE_LOCK` across subprocess execution).
 pub async fn sync_from_config() -> Result<()> {
     if !is_supported() || handle::Handle::global().is_exiting() {
         return Ok(());
     }
-    let _config_write = Config::lock_config_write().await;
+    let _guard = APP_PROXY_SYNC_LOCK.lock().await;
     if handle::Handle::global().is_exiting() {
         return Ok(());
     }
     let verge = Config::verge().await.data_arc();
-    sync_from_verge_holding_config_write(&verge).await
-}
-
-/// Sync Tunless from a specific Verge snapshot while the caller already holds `CONFIG_WRITE_LOCK`.
-pub(crate) async fn sync_from_verge_holding_config_write(verge: &IVerge) -> Result<()> {
-    let _guard = APP_PROXY_SYNC_LOCK.lock().await;
-    sync_from_verge_locked(verge).await
-}
-
-/// Sync Tunless from the in-flight Verge draft inside a config transaction (caller holds `CONFIG_WRITE_LOCK`).
-pub(crate) async fn sync_from_draft_in_tx() -> Result<()> {
-    let _guard = APP_PROXY_SYNC_LOCK.lock().await;
-    let verge = Config::verge().await.latest_arc();
+    sync_health_supervisor(&verge);
     sync_from_verge_locked(&verge).await
 }
 
@@ -501,6 +593,28 @@ async fn sync_from_verge_locked(verge: &IVerge) -> Result<()> {
         return Ok(());
     }
 
+    SYNCING.store(true, Ordering::Release);
+    handle::Handle::notify_app_proxy_status();
+    let _syncing_guard = DropGuard::new((), |()| {
+        SYNCING.store(false, Ordering::Release);
+        handle::Handle::notify_app_proxy_status();
+    });
+
+    let res = sync_from_verge_inner(verge).await;
+    match &res {
+        Ok(()) => {
+            *LAST_SYNC_ERROR.lock() = None;
+        }
+        Err(err) => {
+            if !handle::Handle::global().is_exiting() {
+                *LAST_SYNC_ERROR.lock() = Some(format!("{err:#}"));
+            }
+        }
+    }
+    res
+}
+
+async fn sync_from_verge_inner(verge: &IVerge) -> Result<()> {
     let enabled = verge.enable_app_proxy_mode.unwrap_or(false);
     let apps = verge
         .app_proxy_apps
@@ -613,6 +727,7 @@ async fn sync_from_verge_locked(verge: &IVerge) -> Result<()> {
 
 /// Bounded stop for session-ending cleanup so an in-flight `Tunless start` cannot starve core shutdown.
 pub async fn stop_best_effort_bounded(lock_budget: Duration, stop_budget: Duration) {
+    let _ = HEALTH_SUPERVISOR_TX.send(None);
     if !is_tunless_installed() {
         return;
     }
@@ -651,9 +766,7 @@ async fn stop_best_effort_locked(stop_budget: Duration) {
     }
 }
 
-/// Schedule a coalesced background resync when holding core locks (e.g., `lifecycle_lock`).
-/// The background worker acquires `CONFIG_WRITE_LOCK` before reading committed state so it can
-/// never race against an uncommitted config transaction.
+/// Schedule a coalesced background resync (safe to call while holding core or config locks).
 pub fn request_resync_if_enabled() {
     if !is_supported() || handle::Handle::global().is_exiting() {
         return;
@@ -661,19 +774,9 @@ pub fn request_resync_if_enabled() {
     RESYNC_JOB.request();
 }
 
-/// Re-sync Tunless after a core restart, mixed-port change, or macOS network change
+/// Re-sync Tunless after a core restart, mixed-port change, macOS network change, or supervisor drift
 /// if App Proxy mode is active and Tunless is stopped, degraded, or pointing at a stale port.
 pub async fn resync_if_enabled() {
-    if !is_supported() || handle::Handle::global().is_exiting() {
-        return;
-    }
-    let _config_write = Config::lock_config_write().await;
-    resync_if_enabled_holding_config_write().await;
-}
-
-/// Re-sync Tunless while the caller already holds `CONFIG_WRITE_LOCK` (strict lock order:
-/// `CONFIG_WRITE_LOCK` -> `APP_PROXY_SYNC_LOCK`).
-pub(crate) async fn resync_if_enabled_holding_config_write() {
     if !is_supported() || handle::Handle::global().is_exiting() {
         return;
     }
@@ -687,11 +790,8 @@ pub(crate) async fn resync_if_enabled_holding_config_write() {
     }
 
     let expected_upstream = format!("127.0.0.1:{}", resolve_upstream_port().await);
-    let status = get_status_for_verge(&verge).await;
-    let capture_degraded = status.capture.as_deref().is_some_and(|c| {
-        let lower = c.to_ascii_lowercase();
-        lower.contains("degraded") || lower.contains("paused")
-    });
+    let status = get_status().await;
+    let capture_degraded = is_capture_degraded(status.capture.as_deref());
     let upstream_matches = status
         .upstream
         .as_deref()
@@ -712,12 +812,88 @@ pub(crate) async fn resync_if_enabled_holding_config_write() {
     }
 }
 
+async fn run_health_supervisor(_: (), mut desired: watch::Receiver<Option<()>>) {
+    tokio::select! {
+        biased;
+        () = handle::Handle::global().wait_for_exit() => return,
+        _ = desired.changed() => return,
+        () = sleep(HEALTH_CHECK_INITIAL_DELAY) => {}
+    }
+
+    let mut ticker = tokio::time::interval(HEALTH_CHECK_INTERVAL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    type ObservedStatus = (bool, Option<String>, Option<String>, Option<String>);
+    let mut last_observed: Option<ObservedStatus> = None;
+    let mut last_heal_attempt: Option<Instant> = None;
+
+    loop {
+        tokio::select! {
+            biased;
+            () = handle::Handle::global().wait_for_exit() => break,
+            _ = desired.changed() => break,
+            _ = ticker.tick() => {
+                let Ok(sync_guard) = APP_PROXY_SYNC_LOCK.try_lock() else {
+                    continue;
+                };
+                if handle::Handle::global().is_exiting() {
+                    break;
+                }
+                let verge = Config::verge().await.data_arc();
+                if !is_app_proxy_active(&verge) {
+                    break;
+                }
+                let expected_upstream = format!("127.0.0.1:{}", resolve_upstream_port().await);
+                let status = get_status().await;
+                let observed: ObservedStatus = (
+                    status.running,
+                    status.capture.clone(),
+                    status.upstream.clone(),
+                    status.error.clone(),
+                );
+                if last_observed.as_ref() != Some(&observed) {
+                    last_observed = Some(observed);
+                    handle::Handle::notify_app_proxy_status();
+                }
+
+                let capture_degraded = is_capture_degraded(status.capture.as_deref());
+                let upstream_matches = status
+                    .upstream
+                    .as_deref()
+                    .is_some_and(|u| u.ends_with(&expected_upstream));
+                let needs_heal = !status.running || capture_degraded || !upstream_matches;
+                drop(sync_guard);
+
+                if !needs_heal {
+                    last_heal_attempt = None;
+                    if LAST_SYNC_ERROR.lock().take().is_some() {
+                        handle::Handle::notify_app_proxy_status();
+                    }
+                    continue;
+                }
+
+                let cooldown_elapsed = last_heal_attempt
+                    .is_none_or(|prev| prev.elapsed() >= HEALTH_SELF_HEAL_COOLDOWN);
+                if cooldown_elapsed {
+                    last_heal_attempt = Some(Instant::now());
+                    logging!(
+                        warn,
+                        Type::Core,
+                        "App proxy health supervisor detected drift (running={}, capture={:?}, upstream={:?}, expected={}); scheduling self-heal",
+                        status.running,
+                        status.capture,
+                        status.upstream,
+                        expected_upstream
+                    );
+                    request_resync_if_enabled();
+                }
+            }
+        }
+    }
+}
+
 pub async fn sync_on_startup() {
     if !is_supported() || handle::Handle::global().is_exiting() {
-        return;
-    }
-    let _config_write = Config::lock_config_write().await;
-    if handle::Handle::global().is_exiting() {
         return;
     }
     let _guard = APP_PROXY_SYNC_LOCK.lock().await;
@@ -730,17 +906,21 @@ pub async fn sync_on_startup() {
         if let Err(err) = sync_from_verge_locked(&verge).await {
             logging!(warn, Type::Setup, "Failed to restore Tunless app proxy on startup: {err:#}");
         }
-    } else if is_tunless_installed() {
-        // Clean up a stale Tunless session left running after a previous crash or force-quit,
-        // holding both CONFIG_WRITE_LOCK and APP_PROXY_SYNC_LOCK so we cannot kill a newly enabled session.
-        let status = get_status_for_verge(&verge).await;
-        if status.running && !handle::Handle::global().is_exiting() {
-            logging!(
-                info,
-                Type::Setup,
-                "App proxy is disabled on startup but Tunless is still running; stopping stale session"
-            );
-            stop_best_effort_locked(STOP_TIMEOUT).await;
+        sync_health_supervisor(&verge);
+    } else {
+        sync_health_supervisor(&verge);
+        if is_tunless_installed() {
+            // Clean up a stale Tunless session left running after a previous crash or force-quit.
+            let status = get_status().await;
+            if status.running && !handle::Handle::global().is_exiting() {
+                logging!(
+                    info,
+                    Type::Setup,
+                    "App proxy is disabled on startup but Tunless is still running; stopping stale session"
+                );
+                stop_best_effort_locked(STOP_TIMEOUT).await;
+                handle::Handle::notify_app_proxy_status();
+            }
         }
     }
 }
@@ -775,45 +955,13 @@ fn collect_apps_from_dir(dir: &Path, depth: u8, out: &mut Vec<InstalledAppInfo>,
             let path_str = path.to_string_lossy().into_owned();
             if seen.insert(path_str.clone()) {
                 let name = file_name.trim_end_matches(".app").to_owned();
-                let bundle_id = read_bundle_id(&path);
-                out.push(InstalledAppInfo {
-                    name,
-                    path: path_str,
-                    bundle_id,
-                });
+                out.push(InstalledAppInfo { name, path: path_str });
             }
         } else if depth > 0 && file_type.is_dir() && !file_name.starts_with('.') {
             // Only recurse into real directories to avoid symlink loops.
             collect_apps_from_dir(&path, depth - 1, out, seen);
         }
     }
-}
-
-#[cfg(target_os = "macos")]
-fn read_bundle_id(app_path: &Path) -> Option<String> {
-    let plist_path = app_path.join("Contents").join("Info.plist");
-    let bytes = std::fs::read(&plist_path).ok()?;
-    if bytes.starts_with(b"bplist00") {
-        let output = std::process::Command::new("/usr/bin/plutil")
-            .args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
-            .arg(&plist_path)
-            .output()
-            .ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        let id = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        return if id.is_empty() { None } else { Some(id) };
-    }
-
-    let content = std::str::from_utf8(&bytes).ok()?;
-    let key_idx = content.find("<key>CFBundleIdentifier</key>")?;
-    let after_key = &content[key_idx..];
-    let start_tag = after_key.find("<string>")? + "<string>".len();
-    let rest = &after_key[start_tag..];
-    let end_tag = rest.find("</string>")?;
-    let id = rest[..end_tag].trim();
-    if id.is_empty() { None } else { Some(id.to_owned()) }
 }
 
 pub fn list_installed_apps() -> Vec<InstalledAppInfo> {

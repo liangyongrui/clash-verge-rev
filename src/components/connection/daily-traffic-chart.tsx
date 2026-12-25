@@ -10,10 +10,9 @@ import {
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { formatTraffic } from '@/components/shared/domain-traffic-utils'
 import type { DailyTrafficSummary } from '@/services/domain-traffic'
 import parseTraffic from '@/utils/parse-traffic'
-
-const formatTraffic = (bytes: number) => parseTraffic(bytes).join(' ')
 
 function formatCompactTraffic(bytes: number): string {
   if (bytes <= 0) return '—'

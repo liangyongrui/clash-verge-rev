@@ -187,13 +187,17 @@ export const commands = {
   getAppProxyStatus: () =>
     __TAURI_INVOKE<AppProxyStatus_Serialize>('get_app_proxy_status'),
   listInstalledApps: () =>
-    __TAURI_INVOKE<InstalledAppInfo_Serialize[]>('list_installed_apps'),
+    __TAURI_INVOKE<InstalledAppInfo[]>('list_installed_apps'),
   syncAppProxy: () =>
     __TAURI_INVOKE<AppProxyStatus_Serialize>('sync_app_proxy'),
-  drainBackgroundDomainTraffic: () =>
-    __TAURI_INVOKE<BackgroundDomainTrafficDrain>(
-      'drain_background_domain_traffic',
-    ),
+  getDomainTrafficSnapshot: () =>
+    __TAURI_INVOKE<DomainTrafficSnapshot>('get_domain_traffic_snapshot'),
+  resetDomainTraffic: (dayKey: string | null) =>
+    __TAURI_INVOKE<DomainTrafficSnapshot>('reset_domain_traffic', { dayKey }),
+  importLegacyDomainTraffic: (payload: LegacyDomainTrafficImport_Deserialize) =>
+    __TAURI_INVOKE<DomainTrafficSnapshot>('import_legacy_domain_traffic', {
+      payload,
+    }),
   getNodeFailoverStatus: () =>
     __TAURI_INVOKE<NodeFailoverStatus_Serialize>('get_node_failover_status'),
   triggerNodeFailoverNow: () =>
@@ -211,68 +215,28 @@ export type AppProxyStatus =
   | AppProxyStatus_Deserialize
 
 export type AppProxyStatus_Deserialize = {
-  supported: boolean
   tunless_installed: boolean
   tunless_path: string
-  enabled: boolean
   running: boolean
-  status: string
+  syncing: boolean
   capture?: string | null
   upstream?: string | null
-  apps: string[]
-  target_group?: string | null
   error?: string | null
 }
 
 export type AppProxyStatus_Serialize = {
-  supported: boolean
   tunless_installed: boolean
   tunless_path: string
-  enabled: boolean
   running: boolean
-  status: string
+  syncing: boolean
   capture: string | null
   upstream: string | null
-  apps: string[]
-  target_group: string | null
   error: string | null
 }
 
 export type AutoProxy = {
   enable: boolean
   url: string
-}
-
-export type BackgroundActiveBaseline = {
-  id: string
-  domain: string
-  isDirect: boolean
-  upload: number
-  download: number
-  dayKey: string
-  dayUpload: number
-  dayDownload: number
-}
-
-export type BackgroundDomainTrafficDelta = {
-  date: string
-  domain: string
-  isIp: boolean
-  upload: number
-  download: number
-  proxyUpload: number
-  proxyDownload: number
-  directUpload: number
-  directDownload: number
-  connections: number
-  lastRoute: string
-  lastProxy: string
-  lastSeen: number
-}
-
-export type BackgroundDomainTrafficDrain = {
-  deltas: BackgroundDomainTrafficDelta[]
-  activeBaselines: BackgroundActiveBaseline[]
 }
 
 export type ClashInfo = ClashInfo_Serialize | ClashInfo_Deserialize
@@ -334,6 +298,19 @@ export type CoreUpgradeReport = {
   upgraded: boolean
 }
 
+export type DailyTrafficSummary = {
+  date: string
+  upload: number
+  download: number
+  proxyUpload: number
+  proxyDownload: number
+  directUpload: number
+  directDownload: number
+  connections: number
+  domainCount: number
+  entries: DomainTrafficEntry[]
+}
+
 export type DelayHistory = {
   time: string
   delay: number
@@ -342,6 +319,34 @@ export type DelayHistory = {
 export type DnsOverrideOutcome =
   | { status: 'applied' }
   | { status: 'confirmation_required'; source: string }
+
+export type DomainTrafficEntry = {
+  domain: string
+  isIp: boolean
+  upload: number
+  download: number
+  proxyUpload: number
+  proxyDownload: number
+  directUpload: number
+  directDownload: number
+  connections: number
+  lastRoute: DomainTrafficRoute
+  lastProxy: string
+  lastSeen: number
+}
+
+export type DomainTrafficRoute = 'proxy' | 'direct'
+
+export type DomainTrafficSnapshot = {
+  entries: DomainTrafficEntry[]
+  startedAt: number
+  todayKey: string
+  totalProxyUpload: number
+  totalProxyDownload: number
+  totalDirectUpload: number
+  totalDirectDownload: number
+  daily: DailyTrafficSummary[]
+}
 
 /**
  *  Same wire shape as the updater plugin's JS `DownloadEvent`, plus `Installing` when the
@@ -396,7 +401,33 @@ export type FailedOperation =
   | 'systemProxyRestore'
   | 'systemProxyGuard'
 
-export type FailoverSwitchLogEntry = {
+export type FailoverReason =
+  | FailoverReason_Serialize
+  | FailoverReason_Deserialize
+
+export type FailoverReason_Deserialize =
+  | 'timeout'
+  | 'passive_fail'
+  | 'high_latency'
+  | 'country_switch'
+  | 'country_fallback'
+  | 'not_in_pool'
+  | string
+
+export type FailoverReason_Serialize =
+  | 'timeout'
+  | 'passive_fail'
+  | 'high_latency'
+  | 'country_switch'
+  | 'country_fallback'
+  | 'not_in_pool'
+  | 'manual'
+
+export type FailoverSwitchLogEntry =
+  | FailoverSwitchLogEntry_Serialize
+  | FailoverSwitchLogEntry_Deserialize
+
+export type FailoverSwitchLogEntry_Deserialize = {
   id: number
   timestamp: number
   group: string
@@ -405,13 +436,34 @@ export type FailoverSwitchLogEntry = {
   /**  `0` indicates timeout/unreachable. */
   fromDelay: number
   toDelay: number
-  /**  `"timeout" | "passive_fail" | "high_latency" | "country_switch" | "country_fallback" | "not_in_pool" | "manual"` */
-  reason: string
-  /**  `"auto" | "manual" | "tray"` */
-  trigger: string
+  reason: FailoverReason_Deserialize
+  trigger: FailoverTrigger_Deserialize
   thresholdMs: number
   testedCount: number
 }
+
+export type FailoverSwitchLogEntry_Serialize = {
+  id: number
+  timestamp: number
+  group: string
+  fromNode: string
+  toNode: string
+  /**  `0` indicates timeout/unreachable. */
+  fromDelay: number
+  toDelay: number
+  reason: FailoverReason_Serialize
+  trigger: FailoverTrigger_Serialize
+  thresholdMs: number
+  testedCount: number
+}
+
+export type FailoverTrigger =
+  | FailoverTrigger_Serialize
+  | FailoverTrigger_Deserialize
+
+export type FailoverTrigger_Deserialize = 'manual' | 'tray' | string
+
+export type FailoverTrigger_Serialize = 'manual' | 'tray' | 'auto'
 
 /**  Define the `profiles.yaml` schema */
 export type IProfiles = IProfiles_Serialize | IProfiles_Deserialize
@@ -517,7 +569,6 @@ export type IVerge_Deserialize = {
   app_proxy_failover_fallback_countries?: string[] | null
   app_proxy_failover_nodes?: string[] | null
   app_proxy_failover_threshold_ms?: number | null
-  app_proxy_failover_interval_secs?: number | null
   enable_auto_launch?: boolean | null
   enable_silent_start?: boolean | null
   enable_system_proxy?: boolean | null
@@ -621,7 +672,6 @@ export type IVerge_Serialize = {
   app_proxy_failover_fallback_countries?: string[]
   app_proxy_failover_nodes?: string[]
   app_proxy_failover_threshold_ms?: number
-  app_proxy_failover_interval_secs?: number
   enable_auto_launch: boolean | null
   enable_silent_start: boolean | null
   enable_system_proxy: boolean | null
@@ -693,20 +743,9 @@ export type IconInfo = {
 
 export type InstallUpdateOutcome = 'installed' | 'cancelled' | 'update_changed'
 
-export type InstalledAppInfo =
-  | InstalledAppInfo_Serialize
-  | InstalledAppInfo_Deserialize
-
-export type InstalledAppInfo_Deserialize = {
+export type InstalledAppInfo = {
   name: string
   path: string
-  bundle_id?: string | null
-}
-
-export type InstalledAppInfo_Serialize = {
-  name: string
-  path: string
-  bundle_id: string | null
 }
 
 export type InterfaceAddress =
@@ -725,6 +764,22 @@ export type JsonValue =
   | string
   | JsonValue[]
   | { [key in string]: JsonValue }
+
+export type LegacyDomainTrafficImport =
+  | LegacyDomainTrafficImport_Serialize
+  | LegacyDomainTrafficImport_Deserialize
+
+export type LegacyDomainTrafficImport_Deserialize = {
+  startedAt?: number
+  entries?: DomainTrafficEntry[]
+  daily?: DailyTrafficSummary[]
+}
+
+export type LegacyDomainTrafficImport_Serialize = {
+  startedAt: number
+  entries: DomainTrafficEntry[]
+  daily: DailyTrafficSummary[]
+}
 
 export type ListenerProbe = {
   address: string
@@ -767,50 +822,30 @@ export type NodeFailoverStatus =
   | NodeFailoverStatus_Deserialize
 
 export type NodeFailoverStatus_Deserialize = {
-  enabled: boolean
-  mode: string
-  country?: string | null
-  fallbackCountries: string[]
-  degradedFromCountry?: string | null
-  fullOutageUntil?: number | null
-  lastCountryFallbackAt?: number | null
-  monitoring: boolean
   scanning: boolean
   targetGroup?: string | null
   currentNode?: string | null
   currentDelay?: number | null
   lastCheckAt?: number | null
-  lastSwitchAt?: number | null
-  validPoolCount: number
-  totalPoolCount: number
-  thresholdMs: number
-  intervalSecs: number
+  lastScanAt?: number | null
+  degradedFromCountry?: string | null
+  fullOutageUntil?: number | null
   hotStandbyNodes: string[]
-  logs: FailoverSwitchLogEntry[]
+  logs: FailoverSwitchLogEntry_Deserialize[]
   lastScanDelays: { [key in string]: number }
 }
 
 export type NodeFailoverStatus_Serialize = {
-  enabled: boolean
-  mode: string
-  country: string | null
-  fallbackCountries: string[]
-  degradedFromCountry: string | null
-  fullOutageUntil: number | null
-  lastCountryFallbackAt: number | null
-  monitoring: boolean
   scanning: boolean
   targetGroup: string | null
   currentNode: string | null
   currentDelay: number | null
   lastCheckAt: number | null
-  lastSwitchAt: number | null
-  validPoolCount: number
-  totalPoolCount: number
-  thresholdMs: number
-  intervalSecs: number
+  lastScanAt: number | null
+  degradedFromCountry: string | null
+  fullOutageUntil: number | null
   hotStandbyNodes: string[]
-  logs: FailoverSwitchLogEntry[]
+  logs: FailoverSwitchLogEntry_Serialize[]
   lastScanDelays: { [key in string]: number }
 }
 
@@ -1335,6 +1370,9 @@ export type VergeEventPayloads_Deserialize = {
   'profile-update-completed': ProfileUpdatePayload
   'verge://run-state-changed': RunStateView_Deserialize
   'verge://pending-failures-changed': null
+  'verge://app-proxy-status-changed': null
+  'verge://failover-status-changed': null
+  'verge://domain-traffic-updated': null
 }
 
 export type VergeEventPayloads_Serialize = {
@@ -1349,6 +1387,9 @@ export type VergeEventPayloads_Serialize = {
   'profile-update-completed': ProfileUpdatePayload
   'verge://run-state-changed': RunStateView_Serialize
   'verge://pending-failures-changed': null
+  'verge://app-proxy-status-changed': null
+  'verge://failover-status-changed': null
+  'verge://domain-traffic-updated': null
 }
 
 export type WebDavFile = {

@@ -77,6 +77,29 @@ impl Handle {
         Self::send_event(FrontendEvent::ProfileUpdateCompleted { uid });
     }
 
+    pub fn notify_app_proxy_status() {
+        Self::send_event_if_ready(FrontendEvent::AppProxyStatusChanged);
+    }
+
+    pub fn notify_failover_status() {
+        Self::send_event_if_ready(FrontendEvent::FailoverStatusChanged);
+    }
+
+    pub fn notify_domain_traffic_updated() {
+        Self::send_event_if_ready(FrontendEvent::DomainTrafficUpdated);
+    }
+
+    fn send_event_if_ready(event: FrontendEvent) {
+        let handle = Self::global();
+        if handle.is_exiting() {
+            return;
+        }
+        let Some(app_handle) = APP_HANDLE.get() else {
+            return;
+        };
+        NotificationSystem::send_event(app_handle.clone(), event);
+    }
+
     pub fn notice(status: NoticeStatus, message: impl Into<Arc<str>>) {
         Self::send_event(FrontendEvent::NoticeMessage {
             status,

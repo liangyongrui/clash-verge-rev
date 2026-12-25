@@ -67,6 +67,9 @@ tray:
   proxies: پروکسی‌ها
   systemProxy: پروکسی سیستم
   tunMode: حالت TUN
+  appProxy: App Proxy (TUN-less)
+  countryExit: Country Exit
+  fallbackTag: Fallback
   closeAllConnections: بستن همه اتصال‌ها
   lightweightMode: حالت سبک
   copyEnv: کپی متغیرهای محیطی
@@ -84,4 +87,5 @@ tray:
   tooltip:
     systemProxy: پروکسی سیستم
     tun: TUN
+    appProxy: App Proxy
     profile: پروفایل

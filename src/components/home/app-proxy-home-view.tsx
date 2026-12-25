@@ -29,7 +29,7 @@ import {
 } from '@mui/material'
 import { open as openFileDialog } from '@tauri-apps/plugin-dialog'
 import { useLockFn } from 'ahooks'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Switch } from '@/components/base'
@@ -38,22 +38,16 @@ import { AppProxyOutboundPicker } from '@/components/home/app-proxy-outbound-pic
 import { EnhancedCard } from '@/components/home/enhanced-card'
 import { EnhancedTrafficStats } from '@/components/home/enhanced-traffic-stats'
 import { HomeProfileCard } from '@/components/home/home-profile-card'
+import { useAppProxyStatus } from '@/hooks/use-app-proxy-status'
 import { useProxySelection } from '@/hooks/use-proxy-selection'
 import { useSystemState } from '@/hooks/use-system-state'
 import { useVerge } from '@/hooks/use-verge'
-import { useVisibility } from '@/hooks/use-visibility'
 import {
   useAppRefreshers,
   useClashConfigData,
   useProxiesData,
 } from '@/providers/app-data-context'
-import {
-  type AppProxyStatus,
-  getAppProxyStatus,
-  listInstalledApps,
-  patchClashMode,
-  syncAppProxy,
-} from '@/services/cmds'
+import { listInstalledApps, patchClashMode } from '@/services/cmds'
 import { isDomainCoveredByBypass } from '@/services/domain-traffic'
 import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
@@ -64,6 +58,7 @@ import {
   isInternalAppProxyGroup,
   normalizeBypassEntry,
   parseBypassEntries,
+  resolveAppPathInput,
 } from '@/utils/app-proxy-bypass'
 import { DEFAULT_DELAY_TIMEOUT } from '@/utils/delay'
 
@@ -93,7 +88,6 @@ export const AppProxyHomeView = ({
   const { t } = useTranslation()
   const theme = useTheme()
   const isDark = theme.palette.mode === 'dark'
-  const pageVisible = useVisibility()
 
   const { verge, mutateVerge, patchVerge } = useVerge()
   const {
@@ -117,15 +111,16 @@ export const AppProxyHomeView = ({
     staleTime: 5 * 60_000,
   })
 
-  const [status, setStatus] = useState<AppProxyStatus | null>(null)
-  const [loadingStatus, setLoadingStatus] = useState(false)
-  const [syncing, setSyncing] = useState(false)
+  const {
+    status,
+    loading: loadingStatus,
+    refresh: refreshStatus,
+    resync: resyncAppProxy,
+  } = useAppProxyStatus()
+  const [patching, setPatching] = useState(false)
   const [inputValue, setInputValue] = useState('')
   const [bypassInput, setBypassInput] = useState('')
-  const mountedRef = useRef(true)
-  const skipEnabledRefreshRef = useRef(false)
-  const prevEnabledRef = useRef<boolean | null>(null)
-  const statusReqIdRef = useRef(0)
+  const syncing = patching || Boolean(status?.syncing)
 
   const enabled = Boolean(verge?.enable_app_proxy_mode)
   const tunEnabled = Boolean(
@@ -161,49 +156,6 @@ export const AppProxyHomeView = ({
   const failoverThresholdMs = verge?.app_proxy_failover_threshold_ms ?? 400
   const latencyTimeout =
     verge?.default_latency_timeout || DEFAULT_DELAY_TIMEOUT
-
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-    }
-  }, [])
-
-  const refreshStatus = useCallback(async () => {
-    const reqId = ++statusReqIdRef.current
-    setLoadingStatus(true)
-    try {
-      const next = await getAppProxyStatus()
-      if (mountedRef.current && reqId === statusReqIdRef.current) {
-        setStatus(next)
-      }
-    } catch {
-      // Keep previous status if poll fails transiently.
-    } finally {
-      if (mountedRef.current && reqId === statusReqIdRef.current) {
-        setLoadingStatus(false)
-      }
-    }
-  }, [])
-
-  // Fetch once on mount, and only re-fetch on external `enabled` changes (e.g. Tray/Settings),
-  // avoiding duplicate status IPCs while `applyVergePatch` owns optimistic enable/disable toggles.
-  useEffect(() => {
-    const prev = prevEnabledRef.current
-    prevEnabledRef.current = enabled
-    if (prev === null || (prev !== enabled && !skipEnabledRefreshRef.current)) {
-      void refreshStatus()
-    }
-  }, [enabled, refreshStatus])
-
-  // Poll every 5s only while the page is visible, App Proxy is enabled, and no sync is in flight.
-  useEffect(() => {
-    if (!pageVisible || !enabled || syncing) return
-    const timer = window.setInterval(() => {
-      void refreshStatus()
-    }, 5000)
-    return () => window.clearInterval(timer)
-  }, [enabled, pageVisible, refreshStatus, syncing])
 
   const selectableGroups = useMemo(() => {
     if (!proxyView?.groups) return []
@@ -245,41 +197,22 @@ export const AppProxyHomeView = ({
       options?: { refreshTunlessStatus?: boolean },
     ) => {
       const shouldRefreshStatus = options?.refreshTunlessStatus ?? true
-      const ownsEnabledToggle =
-        shouldRefreshStatus && patch.enable_app_proxy_mode !== undefined
-      const clearedStatus = Boolean(
-        patch.enable_app_proxy_mode === true && !enabled,
-      )
-      if (ownsEnabledToggle) {
-        skipEnabledRefreshRef.current = true
-      }
-      setSyncing(true)
-      if (clearedStatus) {
-        setStatus(null)
-      }
+      setPatching(true)
       mutateVerge((prev) => ({ ...prev, ...patch }))
       try {
         await patchVerge(patch)
         if (shouldRefreshStatus) {
-          await refreshStatus()
+          void refreshStatus()
         }
       } catch (err) {
         mutateVerge()
-        if (clearedStatus) {
-          void refreshStatus()
-        }
         showNotice.error(err)
         throw err
       } finally {
-        if (ownsEnabledToggle) {
-          skipEnabledRefreshRef.current = false
-        }
-        if (mountedRef.current) {
-          setSyncing(false)
-        }
+        setPatching(false)
       }
     },
-    [enabled, mutateVerge, patchVerge, refreshStatus],
+    [mutateVerge, patchVerge, refreshStatus],
   )
 
   const handleToggleEnabled = useLockFn(async (nextEnabled: boolean) => {
@@ -339,24 +272,14 @@ export const AppProxyHomeView = ({
   })
 
   const handleResyncEngine = useLockFn(async () => {
-    const reqId = ++statusReqIdRef.current
-    setLoadingStatus(false)
-    setSyncing(true)
+    setPatching(true)
     try {
-      const res = await mutate(() => syncAppProxy(), {
-        id: 'patch-verge-config',
-        errorNotice: false,
-      })
-      if (res.ok && mountedRef.current && reqId === statusReqIdRef.current) {
-        setStatus(res.value)
-      }
+      await resyncAppProxy()
       showNotice.success('home.components.appProxyHome.resyncSuccess')
     } catch (err) {
       showNotice.error(err)
     } finally {
-      if (mountedRef.current) {
-        setSyncing(false)
-      }
+      setPatching(false)
     }
   })
 
@@ -433,13 +356,9 @@ export const AppProxyHomeView = ({
   })
 
   const handleAddFromInput = useLockFn(async () => {
-    const raw = inputValue.trim()
-    if (!raw) return
-    const matched = installedApps.find(
-      (app) =>
-        app.path === raw || app.name.toLowerCase() === raw.toLowerCase(),
-    )
-    const ok = await addAppPaths([matched ? matched.path : raw])
+    const resolved = resolveAppPathInput(inputValue, installedApps)
+    if (!resolved) return
+    const ok = await addAppPaths([resolved])
     if (ok) {
       setInputValue('')
     }
@@ -828,7 +747,6 @@ export const AppProxyHomeView = ({
               activeGroup={activeGroup}
               groupOptions={groupOptions}
               proxyActive={enabled || tunEnabled}
-              pageVisible={pageVisible}
               tunEnabled={tunEnabled}
               clashMode={clashMode}
               syncing={syncing}
@@ -989,24 +907,14 @@ export const AppProxyHomeView = ({
                 }}
                 onChange={(_, value) => {
                   if (!value) return
-                  if (typeof value === 'string') {
-                    const raw = value.trim()
-                    if (!raw) return
-                    const matched = installedApps.find(
-                      (app) =>
-                        app.path === raw ||
-                        app.name.toLowerCase() === raw.toLowerCase(),
-                    )
-                    void addAppPaths([matched ? matched.path : raw]).then(
-                      (ok) => {
-                        if (ok) setInputValue('')
-                      },
-                    )
-                  } else {
-                    void addAppPaths([value.path]).then((ok) => {
-                      if (ok) setInputValue('')
-                    })
-                  }
+                  const resolved =
+                    typeof value === 'string'
+                      ? resolveAppPathInput(value, installedApps)
+                      : value.path
+                  if (!resolved) return
+                  void addAppPaths([resolved]).then((ok) => {
+                    if (ok) setInputValue('')
+                  })
                 }}
                 renderOption={(props, option) => {
                   const { key: _key, ...optionProps } = props

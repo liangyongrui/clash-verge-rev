@@ -67,6 +67,9 @@ tray:
   proxies: プロキシ
   systemProxy: システムプロキシ
   tunMode: TUN モード
+  appProxy: アプリプロキシ（TUN なし）
+  countryExit: 出口国
+  fallbackTag: 予備
   closeAllConnections: すべての接続を閉じる
   lightweightMode: 軽量モード
   copyEnv: 環境変数をコピー
@@ -84,4 +87,5 @@ tray:
   tooltip:
     systemProxy: システムプロキシ
     tun: TUN
+    appProxy: アプリプロキシ
     profile: プロファイル

@@ -33,6 +33,7 @@ export interface DelayUpdate {
 
 const CACHE_TTL = 30 * 60 * 1000
 const DEFAULT_BATCH_CONCURRENCY = 16
+const MAX_BATCH_CONCURRENCY = 32
 const BATCH_PROGRESS_NOTIFY_MS = 350
 const IPC_TIMEOUT_BUFFER_MS = 1500
 const TIEBREAKER_RETRY_DELAY_MS = 250
@@ -323,6 +324,7 @@ class DelayManager {
   ): Promise<DelayUpdate> {
     // Entry points own the pending mark; measureDelay only writes results.
     this.setDelay(member.ref.name, group, -2)
+    this.flushGroupSnapshotNow(group)
     const update = await this.measureDelay(member, group, timeout)
     this.queueGroupNotification(group)
     return update
@@ -438,7 +440,7 @@ class DelayManager {
     const actualConcurrency = Math.min(
       Math.max(1, concurrency),
       names.length,
-      DEFAULT_BATCH_CONCURRENCY,
+      MAX_BATCH_CONCURRENCY,
     )
     debugLog(`[DelayManager] 实际并发数: ${actualConcurrency}`)
 

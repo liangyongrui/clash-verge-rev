@@ -67,6 +67,9 @@ tray:
   proxies: 프록시
   systemProxy: 시스템 프록시
   tunMode: TUN 모드
+  appProxy: 앱 프록시 (TUN 없음)
+  countryExit: 출구 국가
+  fallbackTag: 예비
   closeAllConnections: 모든 연결 닫기
   lightweightMode: 경량 모드
   copyEnv: 환경 변수 복사
@@ -84,4 +87,5 @@ tray:
   tooltip:
     systemProxy: 시스템 프록시
     tun: TUN
+    appProxy: 앱 프록시
     profile: 프로필

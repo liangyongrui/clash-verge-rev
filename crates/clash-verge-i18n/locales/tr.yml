@@ -67,6 +67,9 @@ tray:
   proxies: Vekil'ler
   systemProxy: Sistem Vekil'i
   tunMode: TUN Modu
+  appProxy: Uygulama Proxy (TUN yok)
+  countryExit: Çıkış Ülkesi
+  fallbackTag: Yedek
   closeAllConnections: Tüm Bağlantıları Kapat
   lightweightMode: Hafif Mod
   copyEnv: Ortam Değişkenlerini Kopyala
@@ -84,4 +87,5 @@ tray:
   tooltip:
     systemProxy: Sistem Vekil'i
     tun: TUN
+    appProxy: Uygulama Proxy
     profile: Profil

@@ -33,8 +33,14 @@ import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router'
 
 import { BaseEmpty, BaseStyledSelect, VirtualList } from '@/components/base'
-import { getConnectionRootDomain } from '@/components/connection/connection-rule'
 import { DailyTrafficChart } from '@/components/connection/daily-traffic-chart'
+import { DomainBypassMenu } from '@/components/shared/domain-traffic-shared'
+import {
+  type BypassMenuState,
+  formatTraffic,
+  getRouteKind,
+  resolveBypassMenu,
+} from '@/components/shared/domain-traffic-utils'
 import { useVerge } from '@/hooks/use-verge'
 import {
   type DomainTrafficEntry,
@@ -48,9 +54,6 @@ import {
 import { showNotice } from '@/services/notice-service'
 import { normalizeBypassEntry } from '@/utils/app-proxy-bypass'
 import getSystem from '@/utils/get-system'
-import parseTraffic from '@/utils/parse-traffic'
-
-const formatTraffic = (bytes: number) => parseTraffic(bytes).join(' ')
 
 type RouteFilter = 'all' | 'proxy' | 'direct'
 type SortKey = 'total' | 'download' | 'upload' | 'connections' | 'recent'
@@ -58,21 +61,6 @@ type SortKey = 'total' | 'download' | 'upload' | 'connections' | 'recent'
 interface DomainTrafficPanelProps {
   searchText: string
   match: (input: string) => boolean
-}
-
-interface BypassMenuState {
-  anchorEl: HTMLElement
-  exact: string
-  root: string
-}
-
-function getRouteKind(entry: DomainTrafficEntry): 'proxy' | 'direct' | 'mixed' {
-  const hasProxy = entry.proxyUpload + entry.proxyDownload > 0
-  const hasDirect = entry.directUpload + entry.directDownload > 0
-  if (hasProxy && hasDirect) return 'mixed'
-  if (hasDirect) return 'direct'
-  if (hasProxy) return 'proxy'
-  return entry.lastRoute
 }
 
 export const DomainTrafficPanel = ({
@@ -239,17 +227,9 @@ export const DomainTrafficPanel = ({
     event: MouseEvent<HTMLElement>,
     item: DomainTrafficEntry,
   ) => {
-    if (item.isIp) {
-      await commitBypassEntry(item.domain)
-      return
-    }
-    const anchorEl = event.currentTarget
-    const root = await getConnectionRootDomain(item.domain).catch(
-      () => undefined,
-    )
-    if (root && root !== item.domain) {
-      if (!anchorEl.isConnected) return
-      setBypassMenu({ anchorEl, exact: item.domain, root })
+    const menu = await resolveBypassMenu(event.currentTarget, item)
+    if (menu) {
+      setBypassMenu(menu)
       return
     }
     await commitBypassEntry(item.domain)
@@ -850,41 +830,11 @@ export const DomainTrafficPanel = ({
         </DialogActions>
       </Dialog>
 
-      <Menu
-        anchorEl={bypassMenu?.anchorEl ?? null}
-        open={Boolean(bypassMenu)}
+      <DomainBypassMenu
+        menu={bypassMenu}
         onClose={() => setBypassMenu(null)}
-        anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
-        transformOrigin={{ vertical: 'top', horizontal: 'right' }}
-        slotProps={{ paper: { sx: { mt: 0.5 } } }}
-      >
-        {bypassMenu && (
-          <MenuItem
-            onClick={() => {
-              const target = bypassMenu.root
-              setBypassMenu(null)
-              void commitBypassEntry(target)
-            }}
-          >
-            {t('connections.domainStats.bypassRootDomain', {
-              domain: bypassMenu.root,
-            })}
-          </MenuItem>
-        )}
-        {bypassMenu && (
-          <MenuItem
-            onClick={() => {
-              const target = bypassMenu.exact
-              setBypassMenu(null)
-              void commitBypassEntry(target)
-            }}
-          >
-            {t('connections.domainStats.bypassExactHost', {
-              domain: bypassMenu.exact,
-            })}
-          </MenuItem>
-        )}
-      </Menu>
+        onSelectTarget={(target) => void commitBypassEntry(target)}
+      />
     </Box>
   )
 }

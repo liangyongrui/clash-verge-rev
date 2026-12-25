@@ -22,8 +22,12 @@ describe('node-region country detection and grouping', () => {
     expect(detectNodeCountryCode('UK-London-03')).toBe('GB')
     expect(detectNodeCountryCode('JP-01')).toBe('JP')
     expect(detectNodeCountryCode('HK_Node_2')).toBe('HK')
-    // Must not false-match substrings inside unrelated words (`us` in `rabisu`, `de` in `node`).
+    // Must not false-match substrings inside unrelated words (`us` in `rabisu`, `de` in `node`)
+    // or Title-case/lowercase English words (`No`, `My`, `It`).
     expect(detectNodeCountryCode('node-rabisu-direct-01')).toBeNull()
+    expect(detectNodeCountryCode('No-Limit-US-01')).toBe('US')
+    expect(detectNodeCountryCode('My-Fast-JP-02')).toBe('JP')
+    expect(detectNodeCountryCode('Try-It-SG-01')).toBe('SG')
     expect(countryFlagEmoji('JP')).toBe('🇯🇵')
     expect(normalizeCountryCode('uk')).toBe('GB')
     expect(getCountryDisplayName('JP', true)).toBe('日本')

@@ -1,6 +1,6 @@
 use super::{CmdResult, StringifyErr as _};
 use crate::core::app_proxy::{self, AppProxyStatus, InstalledAppInfo};
-use crate::core::domain_traffic::{self, BackgroundDomainTrafficDrain};
+use crate::core::domain_traffic::{self, DomainTrafficSnapshot, LegacyDomainTrafficImport};
 use crate::core::node_failover::{self, NodeFailoverStatus};
 
 #[tauri::command]
@@ -27,8 +27,20 @@ pub async fn sync_app_proxy() -> CmdResult<AppProxyStatus> {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn drain_background_domain_traffic() -> CmdResult<BackgroundDomainTrafficDrain> {
-    Ok(domain_traffic::drain_deltas())
+pub async fn get_domain_traffic_snapshot() -> CmdResult<DomainTrafficSnapshot> {
+    Ok(domain_traffic::get_snapshot())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn reset_domain_traffic(day_key: Option<String>) -> CmdResult<DomainTrafficSnapshot> {
+    Ok(domain_traffic::reset(day_key))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn import_legacy_domain_traffic(payload: LegacyDomainTrafficImport) -> CmdResult<DomainTrafficSnapshot> {
+    Ok(domain_traffic::import_legacy(payload))
 }
 
 #[tauri::command]

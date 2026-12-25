@@ -8,6 +8,7 @@ import { commands } from './bindings'
 import type {
   DownloadEvent,
   JsonValue,
+  LegacyDomainTrafficImport_Deserialize as LegacyDomainTrafficImport,
   ListenerProbe,
   ProxyPortSettings,
   UnlockItem,
@@ -19,8 +20,11 @@ import type {
 
 export type {
   AppProxyStatus,
-  BackgroundDomainTrafficDrain,
-  FailoverSwitchLogEntry,
+  DailyTrafficSummary,
+  DomainTrafficEntry,
+  DomainTrafficSnapshot,
+  FailoverSwitchLogEntry_Serialize as FailoverSwitchLogEntry,
+  LegacyDomainTrafficImport_Deserialize as LegacyDomainTrafficImport,
   NodeFailoverStatus_Serialize as NodeFailoverStatus,
   RunningMode,
   RunStateView_Serialize as RunState,
@@ -520,8 +524,18 @@ export async function syncAppProxy() {
   return commands.syncAppProxy()
 }
 
-export async function drainBackgroundDomainTraffic() {
-  return commands.drainBackgroundDomainTraffic()
+export async function getDomainTrafficSnapshot() {
+  return commands.getDomainTrafficSnapshot()
+}
+
+export async function resetDomainTrafficCmd(dayKey?: string | null) {
+  return commands.resetDomainTraffic(dayKey ?? null)
+}
+
+export async function importLegacyDomainTraffic(
+  payload: LegacyDomainTrafficImport,
+) {
+  return commands.importLegacyDomainTraffic(payload)
 }
 
 export async function getNodeFailoverStatus() {

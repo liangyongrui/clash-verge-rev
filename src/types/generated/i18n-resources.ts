@@ -163,6 +163,7 @@ export interface TranslationResources {
           failoverLogMeta: string
           failoverLogsButton: string
           failoverLogTitle: string
+          failoverManualOutsideCountryHint: string
           failoverModeCountry: string
           failoverModeManual: string
           failoverNeedCountryNotice: string
@@ -179,6 +180,7 @@ export interface TranslationResources {
           failoverReasonTimeout: string
           failoverRecentSwitch: string
           failoverReturnPrimaryBtn: string
+          failoverScanAllUnavailable: string
           failoverScanKept: string
           failoverScanNow: string
           failoverScanShort: string
@@ -191,6 +193,7 @@ export interface TranslationResources {
           failoverStatusMonitoring: string
           failoverStatusNeedNodes: string
           failoverStatusOff: string
+          failoverStatusOutageBackoff: string
           failoverStatusScanning: string
           failoverStatusStandby: string
           failoverThresholdLabel: string

@@ -13,8 +13,6 @@ import {
   Chip,
   IconButton,
   LinearProgress,
-  Menu,
-  MenuItem,
   Stack,
   Tooltip,
   Typography,
@@ -26,9 +24,15 @@ import { type MouseEvent, useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router'
 
-import { getConnectionRootDomain } from '@/components/connection/connection-rule'
 import { DailyTrafficChart } from '@/components/connection/daily-traffic-chart'
 import { EnhancedCard } from '@/components/home/enhanced-card'
+import { DomainBypassMenu } from '@/components/shared/domain-traffic-shared'
+import {
+  type BypassMenuState,
+  formatTraffic,
+  getRouteKind,
+  resolveBypassMenu,
+} from '@/components/shared/domain-traffic-utils'
 import {
   type DomainTrafficEntry,
   type DomainTrafficRange,
@@ -37,18 +41,6 @@ import {
   selectDomainTrafficByRange,
   useDomainTraffic,
 } from '@/services/domain-traffic'
-import parseTraffic from '@/utils/parse-traffic'
-
-const formatTraffic = (bytes: number) => parseTraffic(bytes).join(' ')
-
-function getRouteKind(entry: DomainTrafficEntry): 'proxy' | 'direct' | 'mixed' {
-  const hasProxy = entry.proxyUpload + entry.proxyDownload > 0
-  const hasDirect = entry.directUpload + entry.directDownload > 0
-  if (hasProxy && hasDirect) return 'mixed'
-  if (hasDirect) return 'direct'
-  if (hasProxy) return 'proxy'
-  return entry.lastRoute
-}
 
 interface AppProxyDomainCardProps {
   bypassDomains: string[]
@@ -68,11 +60,7 @@ export const AppProxyDomainCard = ({
 
   const domainSnapshot = useDomainTraffic()
   const [domainRange, setDomainRange] = useState<DomainTrafficRange>('today')
-  const [bypassMenu, setBypassMenu] = useState<{
-    anchorEl: HTMLElement
-    exact: string
-    root: string
-  } | null>(null)
+  const [bypassMenu, setBypassMenu] = useState<BypassMenuState | null>(null)
 
   const recent7dSeries = useMemo(
     () => getRecentDailySeries(domainSnapshot, 7),
@@ -116,17 +104,9 @@ export const AppProxyDomainCard = ({
     event: MouseEvent<HTMLElement>,
     item: DomainTrafficEntry,
   ) => {
-    if (item.isIp) {
-      await onQuickBypassDomain(item.domain)
-      return
-    }
-    const anchorEl = event.currentTarget
-    const root = await getConnectionRootDomain(item.domain).catch(
-      () => undefined,
-    )
-    if (root && root !== item.domain) {
-      if (!anchorEl.isConnected) return
-      setBypassMenu({ anchorEl, exact: item.domain, root })
+    const menu = await resolveBypassMenu(event.currentTarget, item)
+    if (menu) {
+      setBypassMenu(menu)
       return
     }
     await onQuickBypassDomain(item.domain)
@@ -473,45 +453,11 @@ export const AppProxyDomainCard = ({
         </Stack>
       </EnhancedCard>
 
-      <Menu
-        anchorEl={bypassMenu?.anchorEl ?? null}
-        open={Boolean(bypassMenu)}
+      <DomainBypassMenu
+        menu={bypassMenu}
         onClose={() => setBypassMenu(null)}
-        anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
-        transformOrigin={{ vertical: 'top', horizontal: 'right' }}
-        slotProps={{
-          paper: {
-            sx: { mt: 0.5 },
-          },
-        }}
-      >
-        {bypassMenu && (
-          <MenuItem
-            onClick={() => {
-              const target = bypassMenu.root
-              setBypassMenu(null)
-              void onQuickBypassDomain(target)
-            }}
-          >
-            {t('connections.domainStats.bypassRootDomain', {
-              domain: bypassMenu.root,
-            })}
-          </MenuItem>
-        )}
-        {bypassMenu && (
-          <MenuItem
-            onClick={() => {
-              const target = bypassMenu.exact
-              setBypassMenu(null)
-              void onQuickBypassDomain(target)
-            }}
-          >
-            {t('connections.domainStats.bypassExactHost', {
-              domain: bypassMenu.exact,
-            })}
-          </MenuItem>
-        )}
-      </Menu>
+        onSelectTarget={(target) => void onQuickBypassDomain(target)}
+      />
     </>
   )
 }

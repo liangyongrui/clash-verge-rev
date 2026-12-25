@@ -212,13 +212,10 @@ pub(super) async fn sync_macos_mode_invariants(requested_tun: Option<bool>) {
 
 #[cfg(target_os = "macos")]
 async fn align_global_outbound_to_app_proxy_group(configured_group: Option<&str>) {
-    use crate::core::app_proxy::{APP_PROXY_DNS_OUTBOUND, APP_PROXY_OUTBOUND_ALIAS};
-
     let mihomo = handle::Handle::mihomo();
     let Ok(proxies_resp) = mihomo.get_proxies().await else {
         return;
     };
-    let proxies = &proxies_resp.proxies;
 
     // Resolve selector group deterministically following runtime `proxy-groups` order instead of HashMap order.
     let ordered_group_names: Vec<String> = Config::runtime()
@@ -235,37 +232,14 @@ async fn align_global_outbound_to_app_proxy_group(configured_group: Option<&str>
         })
         .unwrap_or_default();
 
-    let is_selectable_group = |name: &str| {
-        name != "GLOBAL"
-            && name != APP_PROXY_OUTBOUND_ALIAS
-            && name != APP_PROXY_DNS_OUTBOUND
-            && proxies
-                .get(name)
-                .is_some_and(|p| p.proxy_type == tauri_plugin_mihomo::models::ProxyType::Selector)
-    };
-
-    let group_now = configured_group
-        .and_then(|name| proxies.get(name))
-        .and_then(|p| p.now.as_deref())
-        .or_else(|| {
-            ordered_group_names
-                .iter()
-                .find(|name| is_selectable_group(name))
-                .and_then(|name| proxies.get(name.as_str()))
-                .and_then(|p| p.now.as_deref())
-        })
-        .or_else(|| {
-            let mut names: Vec<&str> = proxies
-                .keys()
-                .map(String::as_str)
-                .filter(|name| is_selectable_group(name))
-                .collect();
-            names.sort_unstable();
-            names
-                .first()
-                .and_then(|name| proxies.get(*name))
-                .and_then(|p| p.now.as_deref())
-        });
+    let group_now = crate::core::app_proxy::resolve_active_selector_group(
+        &proxies_resp,
+        &ordered_group_names,
+        configured_group,
+        false,
+    )
+    .and_then(|name| proxies_resp.proxies.get(name))
+    .and_then(|p| p.now.as_deref());
 
     let Some(target_node) = group_now
         .filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case("DIRECT") && !n.eq_ignore_ascii_case("REJECT"))

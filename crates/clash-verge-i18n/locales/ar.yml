@@ -67,6 +67,9 @@ tray:
   proxies: وكلاء
   systemProxy: وكيل النظام
   tunMode: وضع TUN
+  appProxy: App Proxy (TUN-less)
+  countryExit: Country Exit
+  fallbackTag: Fallback
   closeAllConnections: إغلاق كل الاتصالات
   lightweightMode: الوضع الخفيف
   copyEnv: نسخ متغيرات البيئة
@@ -84,4 +87,5 @@ tray:
   tooltip:
     systemProxy: وكيل النظام
     tun: TUN
+    appProxy: App Proxy
     profile: ملف تعريفي

@@ -35,6 +35,9 @@ pub enum FrontendEvent<'a> {
         state: crate::core::runstate::RunStateView,
     },
     PendingFailuresChanged,
+    AppProxyStatusChanged,
+    FailoverStatusChanged,
+    DomainTrafficUpdated,
     #[cfg(target_os = "linux")]
     ThemeChanged {
         theme: tauri::Theme,
@@ -409,6 +412,21 @@ fn sample_frontend_events(uid: &str) -> Vec<(FrontendEvent<'_>, &'static str, se
             json!(null),
         ),
         (
+            FrontendEvent::AppProxyStatusChanged,
+            "verge://app-proxy-status-changed",
+            json!(null),
+        ),
+        (
+            FrontendEvent::FailoverStatusChanged,
+            "verge://failover-status-changed",
+            json!(null),
+        ),
+        (
+            FrontendEvent::DomainTrafficUpdated,
+            "verge://domain-traffic-updated",
+            json!(null),
+        ),
+        (
             FrontendEvent::ProfileChanged {
                 current_profile_id: uid,
             },
@@ -460,6 +478,9 @@ frontend_events! {
     profile_completed: ProfileUpdatePayload = "profile-update-completed", FrontendEvent::ProfileUpdateCompleted { uid } => ProfileUpdatePayload { uid: uid.to_string() };
     run_state: crate::core::runstate::RunStateView = "verge://run-state-changed", FrontendEvent::RunStateChanged { state } => state;
     pending_failures: () = "verge://pending-failures-changed", FrontendEvent::PendingFailuresChanged => ();
+    app_proxy_status: () = "verge://app-proxy-status-changed", FrontendEvent::AppProxyStatusChanged => ();
+    failover_status: () = "verge://failover-status-changed", FrontendEvent::FailoverStatusChanged => ();
+    domain_traffic: () = "verge://domain-traffic-updated", FrontendEvent::DomainTrafficUpdated => ();
 }
 
 #[derive(serde::Serialize, specta::Type)]

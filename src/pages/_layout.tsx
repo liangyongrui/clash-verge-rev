@@ -13,7 +13,6 @@ import {
   WindowControls,
   WindowResizeHandles,
 } from '@/components/layout/window-controller'
-import { useBackgroundConnectionTracker } from '@/hooks/use-connection-data'
 import { useI18n } from '@/hooks/use-i18n'
 import { useVerge } from '@/hooks/use-verge'
 import { useWindowDecorations } from '@/hooks/use-window'
@@ -122,7 +121,6 @@ const Layout = () => {
 
   useEventBus(handleNotice)
   usePendingFailures()
-  useBackgroundConnectionTracker()
 
   useEffect(() => {
     if (language) {

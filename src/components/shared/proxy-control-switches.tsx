@@ -18,8 +18,6 @@ import { useServiceUninstaller } from '@/hooks/use-service-uninstaller'
 import { useSystemProxyState } from '@/hooks/use-system-proxy-state'
 import { useSystemState } from '@/hooks/use-system-state'
 import { useVerge } from '@/hooks/use-verge'
-import { patchVergeConfig } from '@/services/cmds'
-import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
 import { requestService } from '@/services/service-request'
 
@@ -166,14 +164,8 @@ const ProxyControlSwitches = ({
       }
       mutateVerge((prev) => ({ ...prev, ...patch }))
       try {
-        await mutate(() => patchVergeConfig(patch), {
-          id: 'toggle-system-proxy',
-          errorNotice: false,
-        })
-        await Promise.all([
-          mutateVerge(),
-          invalidateProxyState().catch(() => {}),
-        ])
+        await patchVerge(patch)
+        await invalidateProxyState().catch(() => {})
       } catch (err) {
         mutateVerge()
         throw err

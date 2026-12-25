@@ -94,6 +94,7 @@ async fn resolve_setup() {
     // Run Tunless startup sync in the background so a slow Network Extension approval prompt
     // never blocks tray initialization or `resolve_done()`.
     AsyncHandler::spawn(|| async {
+        crate::core::domain_traffic::start_collector();
         crate::core::app_proxy::sync_on_startup().await;
         crate::core::node_failover::init_on_startup().await;
         refresh_tray_menu().await;

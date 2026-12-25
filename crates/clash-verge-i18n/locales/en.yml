@@ -69,6 +69,7 @@ tray:
   tunMode: TUN Mode
   appProxy: App Proxy (TUN-less)
   countryExit: Country Exit
+  fallbackTag: Fallback
   closeAllConnections: Close All Connections
   lightweightMode: Lightweight Mode
   copyEnv: Copy Environment Variables

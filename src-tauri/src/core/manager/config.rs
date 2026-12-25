@@ -429,6 +429,7 @@ impl CoreManager {
 
         self.replace_service_core_with_config(path).await?;
         crate::core::app_proxy::request_resync_if_enabled();
+        crate::core::node_failover::notify_core_restarted();
         tracing::Span::current().record("outcome", "replaced");
         Ok(())
     }
@@ -456,6 +457,7 @@ impl CoreManager {
         match self.restart_core_during_config_update().await {
             Ok(_) => {
                 crate::core::app_proxy::request_resync_if_enabled();
+                crate::core::node_failover::notify_core_restarted();
                 tracing::Span::current().record("outcome", "restarted");
                 Ok(())
             }

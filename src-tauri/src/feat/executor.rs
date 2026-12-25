@@ -52,7 +52,7 @@ async fn ensure_effect(
             manager.update_config_in_patch(update).await?;
         }
         Effect::AppProxy => {
-            crate::core::app_proxy::sync_from_draft_in_tx().await?;
+            crate::core::app_proxy::validate_draft_in_tx().await?;
         }
         Effect::Autostart => autostart::update_launch().await?,
         Effect::Language => {
@@ -133,12 +133,8 @@ pub(super) async fn apply(config_write: &MutexGuard<'_, ()>, patch: Patch<'_>, e
         Patch::Clash(patch) => clash.edit_draft(|draft| draft.patch_config(patch)),
     }
     let mut clash_config_applied = false;
-    let mut app_proxy_attempted = false;
     let result: Result<()> = async {
         for effect in effects.before_commit.iter().copied() {
-            if effect == Effect::AppProxy {
-                app_proxy_attempted = true;
-            }
             let result = Box::pin(ensure_effect(effect, verge_patch, manager, &update)).await;
             if matches!(patch, Patch::Clash(_)) && matches!(effect, Effect::TrayMenu | Effect::TrayIcon) {
                 // Tray failures must not reject an applied Clash mode change.
@@ -176,28 +172,6 @@ pub(super) async fn apply(config_write: &MutexGuard<'_, ()>, patch: Patch<'_>, e
                 }
             }
         }
-        if app_proxy_attempted {
-            let committed_verge = verge.data_arc();
-            if crate::core::app_proxy::is_app_proxy_active(&committed_verge) {
-                if let Err(app_proxy_err) =
-                    crate::core::app_proxy::sync_from_verge_holding_config_write(&committed_verge).await
-                {
-                    clash_verge_logging::logging!(
-                        warn,
-                        Type::Core,
-                        "Failed to roll back Tunless app proxy state after patch failure: {app_proxy_err:#}"
-                    );
-                }
-            } else {
-                // Even if `Tunless start` timed out, the Network Extension may have finished activating;
-                // issue a bounded stop so rolled-back Mihomo config cannot run alongside an orphaned NE.
-                crate::core::app_proxy::stop_best_effort_bounded(
-                    std::time::Duration::from_secs(2),
-                    std::time::Duration::from_secs(2),
-                )
-                .await;
-            }
-        }
         if core_restored || !Arc::ptr_eq(&original_runtime, &runtime.data_arc()) {
             if !core_restored {
                 announce(Refresh::Clash);
@@ -214,9 +188,9 @@ pub(super) async fn apply(config_write: &MutexGuard<'_, ()>, patch: Patch<'_>, e
     }
     transaction.commit();
     if effects.before_commit.contains(&Effect::RestartCore)
-        && !effects.before_commit.contains(&Effect::AppProxy)
+        && !effects.after_commit.contains(&AfterCommit::SyncAppProxy)
     {
-        crate::core::app_proxy::resync_if_enabled_holding_config_write().await;
+        crate::core::app_proxy::request_resync_if_enabled();
     }
     match patch {
         Patch::Verge { patch, .. } => {
@@ -229,6 +203,11 @@ pub(super) async fn apply(config_write: &MutexGuard<'_, ()>, patch: Patch<'_>, e
             for effect in effects.after_commit {
                 match effect {
                     AfterCommit::BackupSettings => auto_backup::publish_settings(&verge.data_arc()),
+                    AfterCommit::SyncAppProxy => {
+                        let committed = verge.data_arc();
+                        crate::core::app_proxy::sync_health_supervisor(&committed);
+                        crate::core::app_proxy::request_sync_from_config();
+                    }
                     AfterCommit::CloseBypassedConnections => {
                         if let Some(bypass) = patch.app_proxy_bypass_domains.as_deref()
                             && crate::core::app_proxy::is_app_proxy_active(&verge.data_arc())

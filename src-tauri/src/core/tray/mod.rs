@@ -29,6 +29,8 @@ use tauri::{
 };
 use tristr::alias::String;
 
+#[cfg(target_os = "macos")]
+mod country_exit;
 mod menu_def;
 #[cfg(target_os = "macos")]
 mod speed_task;
@@ -237,11 +239,14 @@ impl Tray {
         };
 
         let verge = Config::verge().await;
-        let fetch_proxy_groups =
+        #[cfg(target_os = "macos")]
+        let fetch_proxy_nodes = include_proxy_groups;
+        #[cfg(not(target_os = "macos"))]
+        let fetch_proxy_nodes =
             include_proxy_groups && verge.latest_arc().tray_proxy_groups_display_mode.as_deref() != Some("disable");
 
         // TODO: should update tray menu again when it was timeout error
-        let (proxy_nodes_data, runtime_proxy_groups_order) = if fetch_proxy_groups {
+        let (proxy_nodes_data, runtime_proxy_groups_order) = if fetch_proxy_nodes {
             let proxy_nodes_data =
                 tokio::time::timeout(Duration::from_millis(1000), handle::Handle::mihomo().get_proxies())
                     .await
@@ -757,86 +762,19 @@ fn build_tray_menu(
 
     #[cfg(target_os = "macos")]
     let country_exit_menu: Option<Submenu<Wry>> = proxy_nodes_data.as_ref().and_then(|nodes_data| {
-        let mut ordered_names: Vec<(String, usize)> = proxy_group_order_map
-            .as_ref()
-            .map(|m| m.iter().map(|(k, v)| (k.clone(), *v)).collect())
-            .unwrap_or_default();
-        ordered_names.sort_by_key(|(_, idx)| *idx);
-        let ordered_group_names: Vec<String> = ordered_names.into_iter().map(|(name, _)| name).collect();
-        let is_zh = verge_settings
-            .language
-            .as_deref()
-            .is_none_or(|lang| lang.to_ascii_lowercase().starts_with("zh"));
         let tray_clash_mode = if options.app_proxy_enabled {
             "rule"
         } else {
             current_proxy_mode
         };
-        let country_items = crate::core::node_failover::list_tray_country_items(
-            nodes_data,
+        country_exit::build_country_exit_submenu(
+            app_handle,
+            &texts,
             verge_settings,
+            nodes_data,
+            proxy_group_order_map.as_ref(),
             tray_clash_mode,
-            &ordered_group_names,
-            is_zh,
-        );
-        if country_items.is_empty() {
-            return None;
-        }
-        let is_country_mode = crate::core::node_failover::FailoverMode::parse(
-            verge_settings.app_proxy_failover_mode.as_deref(),
-        ) == crate::core::node_failover::FailoverMode::Country;
-        let selected_country = verge_settings
-            .app_proxy_failover_country
-            .as_deref()
-            .and_then(crate::core::node_failover::normalize_country_code);
-        let fallback_countries = crate::core::node_failover::normalize_fallback_countries(
-            selected_country.as_deref(),
-            verge_settings
-                .app_proxy_failover_fallback_countries
-                .as_deref()
-                .unwrap_or(&[]),
-        );
-        let check_items: Vec<CheckMenuItem<Wry>> = country_items
-            .iter()
-            .filter_map(|(code, label, count, best_delay)| {
-                let checked = is_country_mode && selected_country.as_deref() == Some(code.as_str());
-                let fallback_tag = if is_country_mode && fallback_countries.iter().any(|fb| fb == code) {
-                    if is_zh { " [备选]" } else { " [Fallback]" }
-                } else {
-                    ""
-                };
-                let delay_suffix = best_delay
-                    .map(|ms| format!("  · {ms}ms"))
-                    .unwrap_or_default();
-                let text = format!("{label} ({count}){fallback_tag}{delay_suffix}");
-                CheckMenuItem::with_id(
-                    app_handle,
-                    format!("failover_country_{code}"),
-                    text,
-                    true,
-                    checked,
-                    None::<&str>,
-                )
-                .ok()
-            })
-            .collect();
-        if check_items.is_empty() {
-            return None;
-        }
-        let refs: Vec<&dyn IsMenuItem<Wry>> = check_items.iter().map(|i| i as &dyn IsMenuItem<Wry>).collect();
-        let menu_title = if is_country_mode
-            && let Some(ref code) = selected_country
-        {
-            format!(
-                "{} ({} {})",
-                texts.country_exit,
-                crate::core::node_failover::country_flag_emoji(code),
-                crate::core::node_failover::country_display_name(code, is_zh)
-            )
-        } else {
-            texts.country_exit.to_string()
-        };
-        Submenu::with_id_and_items(app_handle, MenuIds::COUNTRY_EXIT, menu_title, true, &refs).ok()
+        )
     });
 
     let (proxies_menu, inline_proxy_items) = if include_proxy_groups {
@@ -1181,6 +1119,7 @@ fn on_menu_event(_: &AppHandle, event: MenuEvent) {
                 };
                 if let Err(err) = crate::core::node_failover::switch_failover_country(code, true).await {
                     logging!(error, Type::Tray, "Failed to switch country from tray: {err:#}");
+                    let _ = Tray::global().update_menu().await;
                 }
             }
             id if id.starts_with("proxy_") => {

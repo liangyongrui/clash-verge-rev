@@ -67,6 +67,9 @@ tray:
   proxies: Proxy
   systemProxy: Systemproxy
   tunMode: TUN-Modus
+  appProxy: App-Proxy (ohne TUN)
+  countryExit: Ausgangsland
+  fallbackTag: Fallback
   closeAllConnections: Alle Verbindungen schließen
   lightweightMode: Leichtmodus
   copyEnv: Umgebungsvariablen kopieren
@@ -84,4 +87,5 @@ tray:
   tooltip:
     systemProxy: Systemproxy
     tun: TUN
+    appProxy: App-Proxy
     profile: Profil

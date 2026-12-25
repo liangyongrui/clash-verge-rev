@@ -165,4 +165,66 @@ describe('DelayManager fast 2-round sampling', () => {
     expect(delayManager.getDelay('node-0', group)).toBe(120)
     expect(delayManager.getDelay('node-19', group)).toBe(120)
   })
+
+  test('publishes testing (-2) group snapshot immediately during single checkDelay and honors explicit concurrency up to 32', async () => {
+    let releaseSingle!: () => void
+    vi.spyOn(delayManager, 'unifiedDelayCheck').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseSingle = () => resolve({ delay: 110 })
+        }),
+    ).mockResolvedValue({ delay: 110 })
+
+    const singleGroup = 'single-testing-notify-group'
+    const member = makeMember('single-node')
+    const initialSnapshot = delayManager.groupDelays(singleGroup)
+    const onGroupUpdate = vi.fn()
+    const unsubscribe = delayManager.addGroupListener(singleGroup, onGroupUpdate)
+
+    const pendingPromise = delayManager.checkDelay(member, singleGroup, 3000)
+    // Snapshot identity is invalidated immediately when `-2` is written.
+    const testingSnapshot = delayManager.groupDelays(singleGroup)
+    expect(testingSnapshot).not.toBe(initialSnapshot)
+    expect(testingSnapshot.of(member)).toBe(-2)
+
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(onGroupUpdate).toHaveBeenCalled()
+
+    releaseSingle()
+    await pendingPromise
+    unsubscribe()
+    expect(delayManager.getDelay('single-node', singleGroup)).toBe(110)
+
+    // Explicit concurrency above 16 is honored up to MAX_BATCH_CONCURRENCY (32).
+    let active = 0
+    let maxActive = 0
+    const releases: (() => void)[] = []
+    vi.spyOn(delayManager, 'unifiedDelayCheck').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          active += 1
+          if (active > maxActive) maxActive = active
+          releases.push(() => {
+            active -= 1
+            resolve({ delay: 90 })
+          })
+        }),
+    )
+
+    const members = Array.from({ length: 40 }, (_, i) => makeMember(`n-${i}`))
+    let done = false
+    const batch = delayManager
+      .checkListDelay(members, 'explicit-concurrency-group', 3000, 24)
+      .finally(() => {
+        done = true
+      })
+    await Promise.resolve()
+    expect(maxActive).toBe(24)
+
+    while (!done) {
+      while (releases.length > 0) releases.shift()?.()
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+    await batch
+  })
 })

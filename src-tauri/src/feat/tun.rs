@@ -46,21 +46,7 @@ pub async fn reconcile_startup_tun_availability() {
         // Self-heal any persisted non-rule mode on macOS when TUN fallback is off.
         #[cfg(target_os = "macos")]
         if !tun_enabled {
-            let clash = Config::clash().await;
-            let current_mode = clash
-                .data_arc()
-                .get_mode()
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            if current_mode != "rule" {
-                let mut mode_patch = serde_yaml_ng::Mapping::new();
-                mode_patch.insert("mode".into(), "rule".into());
-                clash.edit_draft(|draft| draft.patch_config(&mode_patch));
-                clash.apply();
-                if let Err(err) = clash.data_arc().save_config().await {
-                    logging!(warn, Type::Setup, "failed to restore rule mode at startup: {err:#}");
-                }
-            }
+            Config::ensure_macos_rule_mode_if_non_tun(false).await;
         }
         return;
     }
