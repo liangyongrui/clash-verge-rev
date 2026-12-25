@@ -4,6 +4,7 @@ use crate::core::{CoreManager, handle};
 use crate::process::AsyncHandler;
 use chrono::{Days, Local, NaiveDate};
 use clash_verge_logging::{Type, logging};
+use clash_verge_task::scheduled_task::{self, CoalescingJob};
 use clash_verge_task::watch_task;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri_plugin_mihomo::models::Connection;
 use tokio::sync::watch;
@@ -135,7 +137,8 @@ struct LedgerState {
     domains: HashMap<String, DomainTrafficEntry>,
     daily: HashMap<String, DailyBucket>,
     seen_active: HashMap<String, TrackedConn>,
-    dirty_for_disk: bool,
+    dirty_revision: u64,
+    flushed_revision: u64,
     last_persisted_at: Option<Instant>,
 }
 
@@ -148,9 +151,20 @@ impl Default for LedgerState {
             domains: HashMap::new(),
             daily: HashMap::new(),
             seen_active: HashMap::new(),
-            dirty_for_disk: false,
+            dirty_revision: 0,
+            flushed_revision: 0,
             last_persisted_at: None,
         }
+    }
+}
+
+impl LedgerState {
+    fn mark_dirty(&mut self) {
+        self.dirty_revision = self.dirty_revision.wrapping_add(1);
+    }
+
+    const fn has_unflushed_changes(&self) -> bool {
+        self.dirty_revision != self.flushed_revision
     }
 }
 
@@ -167,6 +181,14 @@ struct DeltaInput<'a> {
 }
 
 static STATE: LazyLock<Mutex<LedgerState>> = LazyLock::new(|| Mutex::new(LedgerState::default()));
+static PERSIST_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+static COLLECTOR_STARTED: AtomicBool = AtomicBool::new(false);
+
+static PERSIST_JOB: LazyLock<CoalescingJob> = LazyLock::new(|| {
+    AsyncHandler::start_driver(scheduled_task::coalescing(persist_latest_async, || {
+        logging!(error, Type::Core, "Domain traffic coalesced persist panicked");
+    }))
+});
 
 static COLLECTOR_TX: LazyLock<watch::Sender<Option<()>>> = LazyLock::new(|| {
     let (tx, rx) = watch::channel::<Option<()>>(None);
@@ -636,12 +658,17 @@ fn ingest_snapshot(state: &mut LedgerState, connections: &[Connection], now: u64
             continue;
         }
 
-        let is_new_conn = prev.is_none();
+        let is_new_conn = prev.is_none() || prev.as_ref().is_some_and(|p| p.domain.is_empty());
         let rolled_day = prev.as_ref().is_some_and(|p| p.day_key != day_key);
 
         if !is_new_conn && new_delta_up == 0 && new_delta_down == 0 {
             continue;
         }
+
+        // Count a connection if it is genuinely new OR survived a full/day reset and now carries fresh traffic.
+        let count_new_conn_all = is_new_conn || !prev.as_ref().is_some_and(|p| p.counted_all_conn);
+        let count_new_conn_day =
+            is_new_conn || rolled_day || !prev.as_ref().is_some_and(|p| p.counted_day_conn);
 
         let all_delta = DeltaInput {
             domain: &domain,
@@ -652,11 +679,10 @@ fn ingest_snapshot(state: &mut LedgerState, connections: &[Connection], now: u64
             now,
             delta_up: new_delta_up,
             delta_down: new_delta_down,
-            count_new_conn: is_new_conn,
+            count_new_conn: count_new_conn_all,
         };
         apply_entry_delta(&mut state.domains, &all_delta);
 
-        let count_new_conn_day = is_new_conn || rolled_day;
         let day_delta = DeltaInput {
             domain: &domain,
             is_ip,
@@ -690,7 +716,7 @@ fn ingest_snapshot(state: &mut LedgerState, connections: &[Connection], now: u64
             .as_ref()
             .map_or(0, |p| p.counted_all_download)
             .saturating_add(new_delta_down);
-        let next_all_conn = prev.as_ref().is_some_and(|p| p.counted_all_conn) || is_new_conn;
+        let next_all_conn = prev.as_ref().is_some_and(|p| p.counted_all_conn) || count_new_conn_all;
         let next_day_conn = prev.as_ref().is_some_and(|p| p.counted_day_conn && !rolled_day) || count_new_conn_day;
 
         state.seen_active.insert(
@@ -716,7 +742,7 @@ fn ingest_snapshot(state: &mut LedgerState, connections: &[Connection], now: u64
     if changed {
         prune_domain_map(&mut state.domains, PRUNE_THRESHOLD, MAX_STORED_DOMAINS);
         prune_daily_buckets(&mut state.daily, day_key);
-        state.dirty_for_disk = true;
+        state.mark_dirty();
     }
     changed
 }
@@ -942,7 +968,7 @@ fn merge_legacy_import_into_state(state: &mut LedgerState, payload: LegacyDomain
     }
     prune_domain_map(&mut state.domains, PRUNE_THRESHOLD, MAX_STORED_DOMAINS);
     prune_daily_buckets(&mut state.daily, today_key);
-    state.dirty_for_disk = true;
+    state.mark_dirty();
     true
 }
 
@@ -994,18 +1020,46 @@ fn reset_state(state: &mut LedgerState, day_key: Option<&str>, now: u64) {
             active.counted_day_conn = false;
         }
     }
-    state.dirty_for_disk = true;
+    state.mark_dirty();
 }
 
-fn spawn_persist(payload: PersistedDomainTraffic) {
+/// Serialized single-writer disk flush: always snapshots the latest in-memory ledger under `PERSIST_LOCK`
+/// and only advances `flushed_revision` after atomic rename succeeds.
+fn persist_latest_sync() {
     let Some(path) = ledger_file_path() else {
         return;
     };
-    AsyncHandler::spawn_blocking(move || {
-        if let Err(err) = persist_to_path(&path, &payload) {
-            logging!(warn, Type::Core, "Failed to persist domain traffic ledger: {err}");
+    let _io_guard = PERSIST_LOCK.lock();
+    let Some((target_rev, payload)) = ({
+        let state = STATE.lock();
+        if !state.loaded || !state.has_unflushed_changes() {
+            None
+        } else {
+            Some((state.dirty_revision, build_persisted_payload(&state)))
         }
-    });
+    }) else {
+        return;
+    };
+
+    if let Err(err) = persist_to_path(&path, &payload) {
+        logging!(warn, Type::Core, "Failed to persist domain traffic ledger: {err}");
+        return;
+    }
+
+    let mut state = STATE.lock();
+    state.flushed_revision = target_rev;
+    state.last_persisted_at = Some(Instant::now());
+}
+
+async fn persist_latest_async() {
+    let _ = tokio::task::spawn_blocking(persist_latest_sync).await;
+}
+
+fn request_persist() {
+    if handle::Handle::global().is_exiting() {
+        return;
+    }
+    PERSIST_JOB.request();
 }
 
 async fn run_collector_loop(_: (), mut updates: watch::Receiver<Option<()>>) {
@@ -1016,6 +1070,7 @@ async fn run_collector_loop(_: (), mut updates: watch::Receiver<Option<()>>) {
 
     let mut ticker = tokio::time::interval(POLL_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut last_day_key = local_date_key();
 
     loop {
         tokio::select! {
@@ -1030,11 +1085,27 @@ async fn run_collector_loop(_: (), mut updates: watch::Receiver<Option<()>>) {
                 if handle::Handle::global().is_exiting() {
                     break;
                 }
+
+                let day_key = local_date_key();
+                let day_rolled = day_key != last_day_key;
+                if day_rolled {
+                    last_day_key = day_key.clone();
+                    let mut state = STATE.lock();
+                    ensure_loaded_locked(&mut state);
+                    prune_daily_buckets(&mut state.daily, &day_key);
+                }
+
                 if matches!(*CoreManager::global().get_running_mode(), RunningMode::NotRunning) {
+                    if day_rolled {
+                        handle::Handle::notify_domain_traffic_updated();
+                    }
                     continue;
                 }
 
                 let Ok(resp) = handle::Handle::mihomo().get_connections().await else {
+                    if day_rolled {
+                        handle::Handle::notify_domain_traffic_updated();
+                    }
                     continue;
                 };
                 if handle::Handle::global().is_exiting() {
@@ -1042,29 +1113,21 @@ async fn run_collector_loop(_: (), mut updates: watch::Receiver<Option<()>>) {
                 }
 
                 let conns = resp.connections.unwrap_or_default();
-                let (changed, to_persist) = {
+                let (changed, should_persist) = {
                     let mut state = STATE.lock();
                     ensure_loaded_locked(&mut state);
-                    let day_key = local_date_key();
                     let changed = ingest_snapshot(&mut state, &conns, now_millis(), &day_key);
-                    let should_persist = state.dirty_for_disk
+                    let should_persist = state.has_unflushed_changes()
                         && state
                             .last_persisted_at
                             .is_none_or(|prev| prev.elapsed() >= PERSIST_MIN_INTERVAL);
-                    let payload = if should_persist {
-                        state.dirty_for_disk = false;
-                        state.last_persisted_at = Some(Instant::now());
-                        Some(build_persisted_payload(&state))
-                    } else {
-                        None
-                    };
-                    (changed, payload)
+                    (changed, should_persist)
                 };
 
-                if let Some(payload) = to_persist {
-                    spawn_persist(payload);
+                if should_persist {
+                    request_persist();
                 }
-                if changed {
+                if changed || day_rolled {
                     handle::Handle::notify_domain_traffic_updated();
                 }
             }
@@ -1072,37 +1135,25 @@ async fn run_collector_loop(_: (), mut updates: watch::Receiver<Option<()>>) {
     }
 }
 
-/// Start the always-on single-authority domain traffic collector.
+/// Start (or restart after an aborted exit) the always-on single-authority domain traffic collector.
 pub fn start_collector() {
     if handle::Handle::global().is_exiting() {
         return;
     }
-    if COLLECTOR_TX.borrow().is_none() {
-        let _ = COLLECTOR_TX.send(Some(()));
+    COLLECTOR_STARTED.store(true, Ordering::Release);
+    // Send `None` -> `Some(())` if needed so an aborted-exit restart always wakes `watch_task`.
+    if COLLECTOR_TX.borrow().is_some() {
+        let _ = COLLECTOR_TX.send(None);
     }
+    let _ = COLLECTOR_TX.send(Some(()));
 }
 
 /// Flush pending domain traffic ledger changes synchronously on application shutdown.
 pub fn flush_persisted_now() {
-    let _ = COLLECTOR_TX.send(None);
-    let payload = {
-        let mut state = STATE.lock();
-        if !state.loaded || !state.dirty_for_disk {
-            return;
-        }
-        state.dirty_for_disk = false;
-        state.last_persisted_at = Some(Instant::now());
-        build_persisted_payload(&state)
-    };
-    if let Some(path) = ledger_file_path()
-        && let Err(err) = persist_to_path(&path, &payload)
-    {
-        logging!(
-            warn,
-            Type::Core,
-            "Failed to flush domain traffic ledger on exit: {err}"
-        );
+    if COLLECTOR_STARTED.load(Ordering::Acquire) {
+        let _ = COLLECTOR_TX.send(None);
     }
+    persist_latest_sync();
 }
 
 pub fn get_snapshot() -> DomainTrafficSnapshot {
@@ -1112,41 +1163,27 @@ pub fn get_snapshot() -> DomainTrafficSnapshot {
 }
 
 pub fn reset(day_key: Option<String>) -> DomainTrafficSnapshot {
-    let (snapshot, payload) = {
+    let snapshot = {
         let mut state = STATE.lock();
         ensure_loaded_locked(&mut state);
         reset_state(&mut state, day_key.as_deref(), now_millis());
-        state.dirty_for_disk = false;
-        state.last_persisted_at = Some(Instant::now());
-        (
-            build_snapshot_from_state(&state, local_date_key()),
-            build_persisted_payload(&state),
-        )
+        build_snapshot_from_state(&state, local_date_key())
     };
-    spawn_persist(payload);
+    request_persist();
     handle::Handle::notify_domain_traffic_updated();
     snapshot
 }
 
 pub fn import_legacy(import_payload: LegacyDomainTrafficImport) -> DomainTrafficSnapshot {
-    let (snapshot, maybe_persist, imported) = {
+    let (snapshot, imported) = {
         let mut state = STATE.lock();
         ensure_loaded_locked(&mut state);
         let today = local_date_key();
         let imported = merge_legacy_import_into_state(&mut state, import_payload, &today);
-        let to_persist = if imported {
-            state.dirty_for_disk = false;
-            state.last_persisted_at = Some(Instant::now());
-            Some(build_persisted_payload(&state))
-        } else {
-            None
-        };
-        (build_snapshot_from_state(&state, today), to_persist, imported)
+        (build_snapshot_from_state(&state, today), imported)
     };
-    if let Some(payload) = maybe_persist {
-        spawn_persist(payload);
-    }
     if imported {
+        request_persist();
         handle::Handle::notify_domain_traffic_updated();
     }
     snapshot
@@ -1258,6 +1295,21 @@ mod tests {
         );
         assert_eq!(state.domains["resolved.example.com"].upload, 150);
         assert_eq!(state.domains["resolved.example.com"].download, 500);
+        // Post-reset surviving connection carrying new traffic must count as 1 connection (never 0).
+        assert_eq!(state.domains["resolved.example.com"].connections, 1);
+
+        // First frame with empty host/IP transitioning to a real domain must count as 1 connection.
+        let mut empty_state = LedgerState::default();
+        let mut empty_conn = make_conn("c-empty", "", 0, 0, "US-01");
+        empty_conn.metadata.destination_ip.clear();
+        ingest_snapshot(&mut empty_state, &[empty_conn], 4500, "2026-12-19");
+        ingest_snapshot(
+            &mut empty_state,
+            &[make_conn("c-empty", "late.example.com", 0, 0, "US-01")],
+            4600,
+            "2026-12-19",
+        );
+        assert_eq!(empty_state.domains["late.example.com"].connections, 1);
 
         // Single-day reset deducts that day from cumulative totals cleanly.
         ingest_snapshot(
@@ -1270,6 +1322,7 @@ mod tests {
         assert!(!state.daily.contains_key("2026-12-19"));
         assert_eq!(state.domains["resolved.example.com"].upload, 100);
         assert_eq!(state.domains["resolved.example.com"].download, 300);
+        assert!(state.has_unflushed_changes());
     }
 
     #[test]

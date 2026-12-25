@@ -1,12 +1,22 @@
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
+
+const cmdsMock = vi.hoisted(() => ({
+  getDomainTrafficSnapshot: vi.fn(),
+  importLegacyDomainTraffic: vi.fn(),
+  resetDomainTrafficCmd: vi.fn(),
+}))
+
+vi.mock('@/services/cmds', () => cmdsMock)
 
 import {
   type DomainTrafficSnapshot,
+  fetchDomainTrafficSnapshot,
   formatLocalDateKey,
   getRecentDailySeries,
   isDomainCoveredByBypass,
   parseDomainTrafficRange,
   parseLegacyDomainTrafficJson,
+  resetLegacyMigrationStateForTest,
   selectDomainTrafficByRange,
 } from './domain-traffic'
 
@@ -285,5 +295,61 @@ describe('domain-traffic view helpers', () => {
     expect(parsed?.daily).toHaveLength(1)
     expect(parsed?.daily?.[0].date).toBe('2026-12-20')
     expect(parsed?.daily?.[0].domainCount).toBe(1)
+  })
+
+  test('migrates legacy localStorage once and always fetches fresh Rust snapshots on subsequent refetches', async () => {
+    const store = new Map<string, string>()
+    store.set(
+      'clash-verge-domain-traffic-v1',
+      JSON.stringify({
+        startedAt: 1000,
+        entries: [
+          {
+            domain: 'legacy.example.com',
+            upload: 50,
+            download: 150,
+            proxyUpload: 50,
+            proxyDownload: 150,
+            connections: 1,
+          },
+        ],
+        daily: [],
+      }),
+    )
+    const mockWindow = {
+      localStorage: {
+        getItem: (key: string) => store.get(key) ?? null,
+        removeItem: (key: string) => {
+          store.delete(key)
+        },
+      },
+    }
+    vi.stubGlobal('window', mockWindow)
+    resetLegacyMigrationStateForTest()
+    cmdsMock.importLegacyDomainTraffic.mockReset().mockResolvedValueOnce(sampleSnapshot)
+    const freshSnap: DomainTrafficSnapshot = {
+      ...sampleSnapshot,
+      totalProxyDownload: 9999,
+    }
+    cmdsMock.getDomainTrafficSnapshot
+      .mockReset()
+      .mockResolvedValueOnce(sampleSnapshot)
+      .mockResolvedValueOnce(freshSnap)
+
+    try {
+      const first = await fetchDomainTrafficSnapshot()
+      expect(cmdsMock.importLegacyDomainTraffic).toHaveBeenCalledTimes(1)
+      expect(store.has('clash-verge-domain-traffic-v1')).toBe(false)
+      expect(first.totalProxyDownload).toBe(4500)
+
+      // Regression Bug #1: subsequent refetch MUST query Rust again and never return a frozen migration snapshot.
+      const second = await fetchDomainTrafficSnapshot()
+      expect(cmdsMock.importLegacyDomainTraffic).toHaveBeenCalledTimes(1)
+      expect(cmdsMock.getDomainTrafficSnapshot).toHaveBeenCalledTimes(2)
+      expect(second.totalProxyDownload).toBe(9999)
+    } finally {
+      vi.unstubAllGlobals()
+      resetLegacyMigrationStateForTest()
+    }
   })
 })

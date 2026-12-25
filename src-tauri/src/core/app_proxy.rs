@@ -16,7 +16,7 @@ use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::path::PathBuf;
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::net::TcpStream;
 use tokio::process::Command;
 use tokio::sync::{Mutex, watch};
@@ -42,6 +42,15 @@ const HEALTH_SELF_HEAL_COOLDOWN: Duration = Duration::from_secs(60);
 static APP_PROXY_SYNC_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 static SYNCING: AtomicBool = AtomicBool::new(false);
 static LAST_SYNC_ERROR: LazyLock<SyncMutex<Option<String>>> = LazyLock::new(|| SyncMutex::new(None));
+static HEALTH_SUPERVISOR_INITIALIZED: AtomicBool = AtomicBool::new(false);
+static SYNC_CANCEL_EPOCH: AtomicU64 = AtomicU64::new(1);
+static SYNC_CANCEL_TX: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::channel(1u64).0);
+
+fn bump_sync_cancel_epoch() -> u64 {
+    let next = SYNC_CANCEL_EPOCH.fetch_add(1, Ordering::AcqRel).saturating_add(1);
+    let _ = SYNC_CANCEL_TX.send(next);
+    next
+}
 
 static SYNC_JOB: LazyLock<CoalescingJob> = LazyLock::new(|| {
     AsyncHandler::start_driver(scheduled_task::coalescing(sync_from_config_background, || {
@@ -529,23 +538,35 @@ pub async fn get_status() -> AppProxyStatus {
         }
     }
 
-    if !result.running && result.error.is_none() {
+    if result.error.is_none() {
         result.error = LAST_SYNC_ERROR.lock().clone();
     }
 
     result
 }
 
-/// Fast pre-commit check run inside config transactions without spawning `Tunless` or blocking `CONFIG_WRITE_LOCK`.
+/// Fast pre-commit check run inside config transactions.
+/// - Fails fast in `<1ms` if enabling App Proxy without `Tunless.app`.
+/// - When handing off from active App Proxy to Global TUN, cancels any in-flight `Tunless start`
+///   and issues a bounded stop BEFORE `Effect::ClashConfig` brings up Mihomo TUN so dual tunnels never overlap.
 pub(crate) async fn validate_draft_in_tx() -> Result<()> {
     if !is_supported() || handle::Handle::global().is_exiting() {
         return Ok(());
     }
-    let verge = Config::verge().await.latest_arc();
-    if is_app_proxy_active(&verge) && !is_tunless_installed() {
+    let verge_draft = Config::verge().await.latest_arc();
+    if is_app_proxy_active(&verge_draft) && !is_tunless_installed() {
         return Err(anyhow!(
             "Tunless.app is not installed at {TUNLESS_BINARY_PATH}. Please install Tunless.app first."
         ));
+    }
+
+    let verge_committed = Config::verge().await.data_arc();
+    let handing_off_to_tun = verge_draft.enable_tun_mode.unwrap_or(false)
+        && !is_app_proxy_active(&verge_draft)
+        && is_app_proxy_active(&verge_committed);
+    if handing_off_to_tun {
+        bump_sync_cancel_epoch();
+        stop_best_effort_bounded(Duration::from_secs(1), Duration::from_secs(2)).await;
     }
     Ok(())
 }
@@ -553,9 +574,30 @@ pub(crate) async fn validate_draft_in_tx() -> Result<()> {
 /// Start or stop the background Tunless health supervisor to match committed Verge config.
 pub fn sync_health_supervisor(verge: &IVerge) {
     let desired = (is_app_proxy_active(verge) && !handle::Handle::global().is_exiting()).then_some(());
-    if *HEALTH_SUPERVISOR_TX.borrow() != desired {
-        let _ = HEALTH_SUPERVISOR_TX.send(desired);
+    if desired.is_some() {
+        HEALTH_SUPERVISOR_INITIALIZED.store(true, Ordering::Release);
+        if *HEALTH_SUPERVISOR_TX.borrow() != desired {
+            let _ = HEALTH_SUPERVISOR_TX.send(desired);
+        }
+    } else if HEALTH_SUPERVISOR_INITIALIZED.load(Ordering::Acquire) && *HEALTH_SUPERVISOR_TX.borrow() != desired {
+        let _ = HEALTH_SUPERVISOR_TX.send(None);
     }
+}
+
+/// Restore the health supervisor and Tunless session after an interactive quit/restart is aborted.
+pub fn resume_after_exit_abort() {
+    if !is_supported() || handle::Handle::global().is_exiting() {
+        return;
+    }
+    AsyncHandler::spawn(|| async {
+        let verge = Config::verge().await.data_arc();
+        if is_app_proxy_active(&verge) {
+            HEALTH_SUPERVISOR_INITIALIZED.store(true, Ordering::Release);
+            let _ = HEALTH_SUPERVISOR_TX.send(None);
+            let _ = HEALTH_SUPERVISOR_TX.send(Some(()));
+            request_resync_if_enabled();
+        }
+    });
 }
 
 /// Schedule a coalesced asynchronous reconciliation of Tunless against committed Verge config.
@@ -564,6 +606,7 @@ pub fn request_sync_from_config() {
     if !is_supported() || handle::Handle::global().is_exiting() {
         return;
     }
+    bump_sync_cancel_epoch();
     SYNC_JOB.request();
 }
 
@@ -677,6 +720,9 @@ async fn sync_from_verge_inner(verge: &IVerge) -> Result<()> {
         }
     }
 
+    let started_epoch = SYNC_CANCEL_EPOCH.load(Ordering::Acquire);
+    let mut cancel_rx = SYNC_CANCEL_TX.subscribe();
+
     logging!(
         info,
         Type::Core,
@@ -698,16 +744,29 @@ async fn sync_from_verge_inner(verge: &IVerge) -> Result<()> {
             stop_best_effort_locked(Duration::from_secs(2)).await;
             return Ok(());
         }
+        _ = cancel_rx.changed() => {
+            logging!(
+                info,
+                Type::Core,
+                "Cancelled in-flight Tunless start due to newer config reconciliation (epoch {} -> {})",
+                started_epoch,
+                SYNC_CANCEL_EPOCH.load(Ordering::Acquire)
+            );
+            if !is_app_proxy_active(&Config::verge().await.data_arc()) {
+                stop_best_effort_locked(Duration::from_secs(2)).await;
+            }
+            return Ok(());
+        }
         res = timeout(START_TIMEOUT, cmd.output()) => res
             .context("Timed out waiting for Tunless start (if macOS prompted for Network Extension approval, approve Tunless in System Settings and retry)")?
             .context("Failed to spawn Tunless binary")?,
     };
 
-    if handle::Handle::global().is_exiting() {
+    if handle::Handle::global().is_exiting() || !is_app_proxy_active(&Config::verge().await.data_arc()) {
         logging!(
             info,
             Type::Core,
-            "App entered exit while Tunless start finished; stopping Tunless immediately"
+            "App proxy was disabled or app exited while Tunless start finished; stopping Tunless immediately"
         );
         stop_best_effort_locked(Duration::from_secs(2)).await;
         return Ok(());
@@ -727,7 +786,9 @@ async fn sync_from_verge_inner(verge: &IVerge) -> Result<()> {
 
 /// Bounded stop for session-ending cleanup so an in-flight `Tunless start` cannot starve core shutdown.
 pub async fn stop_best_effort_bounded(lock_budget: Duration, stop_budget: Duration) {
-    let _ = HEALTH_SUPERVISOR_TX.send(None);
+    if HEALTH_SUPERVISOR_INITIALIZED.load(Ordering::Acquire) {
+        let _ = HEALTH_SUPERVISOR_TX.send(None);
+    }
     if !is_tunless_installed() {
         return;
     }
@@ -866,9 +927,6 @@ async fn run_health_supervisor(_: (), mut desired: watch::Receiver<Option<()>>) 
 
                 if !needs_heal {
                     last_heal_attempt = None;
-                    if LAST_SYNC_ERROR.lock().take().is_some() {
-                        handle::Handle::notify_app_proxy_status();
-                    }
                     continue;
                 }
 

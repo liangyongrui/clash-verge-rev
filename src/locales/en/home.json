@@ -123,6 +123,7 @@
       "failoverStatusStandby": "Standby · {{valid}} backups",
       "failoverStatusScanning": "Scanning backup pool…",
       "failoverStatusOutageBackoff": "Region unreachable · Backing off",
+      "failoverStatusPoolOutageBackoff": "Pool unreachable · Backing off",
       "failoverStatusNeedNodes": "No matching backups",
       "failoverStatusOff": "{{count}} backups selected",
       "failoverStatusEmpty": "No backups",

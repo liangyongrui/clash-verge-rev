@@ -55,7 +55,6 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
 
   const [open, setOpen] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [proxyGroups, setProxyGroups] = useState<string[]>([])
   const [selectedApps, setSelectedApps] = useState<string[]>([])
   const [selectedGroup, setSelectedGroup] = useState<string>('')
   const [directCn, setDirectCn] = useState<boolean>(true)
@@ -66,7 +65,6 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
   const [bypassInput, setBypassInput] = useState<string>('')
   const openRef = useRef(false)
   const savingRef = useRef(false)
-  const dialogLoadIdRef = useRef(0)
 
   const {
     status,
@@ -74,6 +72,13 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
     refresh: refreshStatus,
     resync: resyncAppProxy,
   } = useAppProxyStatus({ enabled: open })
+
+  const { data: runtimeConfig } = useQuery({
+    queryKey: ['app-proxy-viewer-runtime-config'],
+    queryFn: getRuntimeConfig,
+    staleTime: 5_000,
+    enabled: open,
+  })
 
   useEffect(() => {
     return () => {
@@ -88,46 +93,27 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
     enabled: open,
   })
 
-  const loadDialogData = useCallback(async () => {
-    const loadId = ++dialogLoadIdRef.current
-    const savedGroup = verge?.app_proxy_group ?? ''
+  const proxyGroups = useMemo(() => {
+    const allGroups = (runtimeConfig?.['proxy-groups'] ?? []).filter(
+      (g) => Boolean(g.name) && !isInternalAppProxyGroup(g.name),
+    )
+    const selectorGroups = allGroups
+      .filter((g) => g.type?.toLowerCase() === 'select')
+      .map((g) => g.name)
+    return selectorGroups.length > 0
+      ? selectorGroups
+      : allGroups.map((g) => g.name)
+  }, [runtimeConfig])
+
+  const resetFormFromVerge = useCallback(() => {
     setSelectedApps([...(verge?.app_proxy_apps ?? [])])
-    setSelectedGroup(savedGroup)
+    setSelectedGroup(verge?.app_proxy_group ?? '')
     setDirectCn(verge?.app_proxy_direct_cn ?? true)
     setPreserveProfileRules(Boolean(verge?.app_proxy_preserve_profile_rules))
     setBypassDomains([...(verge?.app_proxy_bypass_domains ?? [])])
     setInputValue('')
     setBypassInput('')
-
-    void refreshStatus()
-
-    try {
-      const runtimeRes = await getRuntimeConfig()
-      if (!openRef.current || loadId !== dialogLoadIdRef.current) return
-      const allGroups = (runtimeRes?.['proxy-groups'] ?? []).filter(
-        (g) => Boolean(g.name) && !isInternalAppProxyGroup(g.name),
-      )
-      const selectorGroups = allGroups
-        .filter((g) => g.type?.toLowerCase() === 'select')
-        .map((g) => g.name)
-      const fallbackGroups =
-        selectorGroups.length > 0
-          ? selectorGroups
-          : allGroups.map((g) => g.name)
-      if (
-        savedGroup &&
-        allGroups.some((g) => g.name === savedGroup) &&
-        !fallbackGroups.includes(savedGroup)
-      ) {
-        setProxyGroups([savedGroup, ...fallbackGroups])
-      } else {
-        setProxyGroups(fallbackGroups)
-      }
-    } catch {
-      // Keep existing proxy groups if runtime fetch fails transiently.
-    }
   }, [
-    refreshStatus,
     verge?.app_proxy_apps,
     verge?.app_proxy_group,
     verge?.app_proxy_direct_cn,
@@ -138,8 +124,8 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
   useSettingDialog(ref, 'app-proxy-viewer', open, () => ({
     open: () => {
       openRef.current = true
+      resetFormFromVerge()
       setOpen(true)
-      void loadDialogData()
     },
     close: () => {
       if (savingRef.current) return
@@ -279,8 +265,10 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
 
   const handleResync = useLockFn(async () => {
     try {
-      await resyncAppProxy()
-      showNotice.success('home.components.appProxyHome.resyncSuccess')
+      const next = await resyncAppProxy()
+      if (next) {
+        showNotice.success('home.components.appProxyHome.resyncSuccess')
+      }
     } catch (err) {
       if (openRef.current) {
         showNotice.error(err)
@@ -295,19 +283,24 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
     return proxyGroups
   }, [proxyGroups, selectedGroup])
 
-  const statusColor = status?.running
-    ? 'success'
-    : status?.tunless_installed
-      ? 'default'
-      : 'warning'
+  const isStatusSyncing = Boolean(status?.syncing)
+  const statusColor = isStatusSyncing
+    ? 'info'
+    : status?.running
+      ? 'success'
+      : status?.tunless_installed
+        ? 'default'
+        : 'warning'
 
-  const statusLabel = !status
-    ? t('settings.modals.appProxy.status.checking')
-    : !status.tunless_installed
-      ? t('settings.modals.appProxy.status.notInstalled')
-      : status.running
-        ? t('settings.modals.appProxy.status.running')
-        : t('settings.modals.appProxy.status.stopped')
+  const statusLabel = isStatusSyncing
+    ? t('home.components.appProxyHome.statusSyncing')
+    : !status
+      ? t('settings.modals.appProxy.status.checking')
+      : !status.tunless_installed
+        ? t('settings.modals.appProxy.status.notInstalled')
+        : status.running
+          ? t('settings.modals.appProxy.status.running')
+          : t('settings.modals.appProxy.status.stopped')
 
   return (
     <BaseDialog
@@ -340,7 +333,7 @@ export function AppProxyViewer({ ref }: { ref?: Ref<DialogRef> }) {
                 <span>
                   <IconButton
                     size="small"
-                    disabled={loadingStatus || saving}
+                    disabled={loadingStatus || isStatusSyncing || saving}
                     onClick={() => void handleResync()}
                   >
                     <SyncRounded fontSize="small" />

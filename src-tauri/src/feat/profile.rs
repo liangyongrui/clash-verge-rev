@@ -118,14 +118,14 @@ pub async fn switch_proxy_node_with_close_policy(
     close_existing: Option<bool>,
 ) -> Result<()> {
     let mihomo = handle::Handle::mihomo();
-    let auto_close = close_existing
-        .unwrap_or_else(|| false)
-        || (close_existing.is_none()
-            && Config::verge()
-                .await
-                .data_arc()
-                .auto_close_connection
-                .unwrap_or(false));
+    let auto_close = match close_existing {
+        Some(value) => value,
+        None => Config::verge()
+            .await
+            .data_arc()
+            .auto_close_connection
+            .unwrap_or(false),
+    };
     let previous_proxy = if auto_close {
         match mihomo.get_proxy_by_name(group_name).await {
             Ok(group) => group.now.filter(|name| !name.is_empty()),

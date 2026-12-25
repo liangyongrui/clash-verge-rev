@@ -793,15 +793,14 @@ impl CoreManager {
         });
         self.restart_core_during_config_update().await?;
         drop(_config_update);
-        crate::core::app_proxy::resync_if_enabled().await;
-        crate::core::node_failover::notify_core_restarted();
+        crate::core::app_proxy::request_resync_if_enabled();
         Ok(())
     }
 
     pub(crate) async fn restart_core_during_config_update(&self) -> Result<()> {
         let _life = self.lifecycle_lock.lock().await;
         let proxy_intent = self.proxy_stop_intent().await;
-        run_core_replacement_transition(
+        let res = run_core_replacement_transition(
             || self.controlled_stop_core_with_intent(proxy_intent),
             || async {
                 self.start_core_inner().await?;
@@ -814,7 +813,11 @@ impl CoreManager {
             },
             || self.apply_proxy_after_start(),
         )
-        .await
+        .await;
+        if res.is_ok() {
+            crate::core::node_failover::notify_core_restarted();
+        }
+        res
     }
 
     #[tracing::instrument(skip_all, level = "info", fields(core = %clash_core))]

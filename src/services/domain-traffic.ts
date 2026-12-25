@@ -164,35 +164,42 @@ export function parseLegacyDomainTrafficJson(
   }
 }
 
-let legacyMigrationPromise: Promise<DomainTrafficSnapshot | null> | null = null
+let legacyMigrationPromise: Promise<void> | null = null
 
-async function migrateLegacyStorageOnce(): Promise<DomainTrafficSnapshot | null> {
-  if (typeof window === 'undefined') return null
+async function migrateLegacyStorageOnce(): Promise<void> {
+  if (typeof window === 'undefined') return
   if (!legacyMigrationPromise) {
     legacyMigrationPromise = (async () => {
       try {
         const raw = window.localStorage.getItem(LEGACY_STORAGE_KEY)
-        if (!raw) return null
+        if (!raw) return
         const payload = parseLegacyDomainTrafficJson(raw)
         if (!payload) {
           window.localStorage.removeItem(LEGACY_STORAGE_KEY)
-          return null
+          return
         }
-        const merged = await importLegacyDomainTraffic(payload)
-        window.localStorage.removeItem(LEGACY_STORAGE_KEY)
-        return merged
+        const res = await mutate(() => importLegacyDomainTraffic(payload), {
+          id: 'import-legacy-domain-traffic',
+          errorNotice: false,
+        })
+        if (res.ok) {
+          window.localStorage.removeItem(LEGACY_STORAGE_KEY)
+        }
       } catch {
-        return null
+        // Ignore migration errors so fresh Rust snapshots still load.
       }
     })()
   }
   return legacyMigrationPromise
 }
 
-async function fetchDomainTrafficSnapshot(): Promise<DomainTrafficSnapshot> {
-  const migrated = await migrateLegacyStorageOnce()
-  if (migrated) return migrated
+export async function fetchDomainTrafficSnapshot(): Promise<DomainTrafficSnapshot> {
+  await migrateLegacyStorageOnce()
   return fetchRustDomainTrafficSnapshot()
+}
+
+export function resetLegacyMigrationStateForTest() {
+  legacyMigrationPromise = null
 }
 
 export function getRecentDailySeries(
@@ -400,10 +407,11 @@ export function useDomainTraffic() {
   const reset = useCallback((dayKey?: string) => {
     void mutate(() => resetDomainTrafficCmd(dayKey ?? null), {
       id: 'reset-domain-traffic',
-    }).then((res) => {
-      if (res.ok) {
-        void setCacheData(DOMAIN_TRAFFIC_QUERY_KEY, res.value)
-      }
+      onFulfilled: (next) => {
+        void setCacheData(DOMAIN_TRAFFIC_QUERY_KEY, next)
+      },
+    }).catch(() => {
+      // Error notice is already emitted by `mutate`.
     })
   }, [])
 

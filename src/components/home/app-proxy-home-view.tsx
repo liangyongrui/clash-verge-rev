@@ -192,18 +192,11 @@ export const AppProxyHomeView = ({
   }, [installedApps, selectedApps])
 
   const applyVergePatch = useCallback(
-    async (
-      patch: Partial<IVergeConfig>,
-      options?: { refreshTunlessStatus?: boolean },
-    ) => {
-      const shouldRefreshStatus = options?.refreshTunlessStatus ?? true
+    async (patch: Partial<IVergeConfig>) => {
       setPatching(true)
       mutateVerge((prev) => ({ ...prev, ...patch }))
       try {
         await patchVerge(patch)
-        if (shouldRefreshStatus) {
-          void refreshStatus()
-        }
       } catch (err) {
         mutateVerge()
         showNotice.error(err)
@@ -212,7 +205,7 @@ export const AppProxyHomeView = ({
         setPatching(false)
       }
     },
-    [mutateVerge, patchVerge, refreshStatus],
+    [mutateVerge, patchVerge],
   )
 
   const handleToggleEnabled = useLockFn(async (nextEnabled: boolean) => {
@@ -274,8 +267,10 @@ export const AppProxyHomeView = ({
   const handleResyncEngine = useLockFn(async () => {
     setPatching(true)
     try {
-      await resyncAppProxy()
-      showNotice.success('home.components.appProxyHome.resyncSuccess')
+      const next = await resyncAppProxy()
+      if (next) {
+        showNotice.success('home.components.appProxyHome.resyncSuccess')
+      }
     } catch (err) {
       showNotice.error(err)
     } finally {
@@ -299,10 +294,7 @@ export const AppProxyHomeView = ({
 
   const handleGroupChange = useLockFn(async (nextGroup: string) => {
     try {
-      await applyVergePatch(
-        { app_proxy_group: nextGroup },
-        { refreshTunlessStatus: false },
-      )
+      await applyVergePatch({ app_proxy_group: nextGroup })
     } catch {
       // Notice already shown.
     }
@@ -337,10 +329,7 @@ export const AppProxyHomeView = ({
 
     const nextApps = [...selectedApps, ...cleaned]
     try {
-      await applyVergePatch(
-        { app_proxy_apps: nextApps },
-        { refreshTunlessStatus: enabled },
-      )
+      await applyVergePatch({ app_proxy_apps: nextApps })
       showNotice.success(
         t('home.components.appProxyHome.addedNotice', {
           name:
@@ -384,13 +373,10 @@ export const AppProxyHomeView = ({
     const nextApps = selectedApps.filter((item) => item !== targetPath)
     const shouldAutoDisable = enabled && nextApps.length === 0
     try {
-      await applyVergePatch(
-        {
-          app_proxy_apps: nextApps,
-          ...(shouldAutoDisable ? { enable_app_proxy_mode: false } : {}),
-        },
-        { refreshTunlessStatus: enabled },
-      )
+      await applyVergePatch({
+        app_proxy_apps: nextApps,
+        ...(shouldAutoDisable ? { enable_app_proxy_mode: false } : {}),
+      })
       if (shouldAutoDisable) {
         showNotice.info('home.components.appProxyHome.autoDisabledEmpty')
       } else {
@@ -407,10 +393,7 @@ export const AppProxyHomeView = ({
 
   const handleToggleDirectCn = useLockFn(async (nextDirectCn: boolean) => {
     try {
-      await applyVergePatch(
-        { app_proxy_direct_cn: nextDirectCn },
-        { refreshTunlessStatus: false },
-      )
+      await applyVergePatch({ app_proxy_direct_cn: nextDirectCn })
       showNotice.success(
         nextDirectCn
           ? 'home.components.appProxyHome.directCnEnabledNotice'
@@ -424,10 +407,9 @@ export const AppProxyHomeView = ({
   const handleTogglePreserveProfileRules = useLockFn(
     async (nextPreserve: boolean) => {
       try {
-        await applyVergePatch(
-          { app_proxy_preserve_profile_rules: nextPreserve },
-          { refreshTunlessStatus: false },
-        )
+        await applyVergePatch({
+          app_proxy_preserve_profile_rules: nextPreserve,
+        })
         showNotice.success(
           nextPreserve
             ? 'home.components.appProxyHome.preserveProfileRulesEnabledNotice'
@@ -457,10 +439,9 @@ export const AppProxyHomeView = ({
       return
     }
     try {
-      await applyVergePatch(
-        { app_proxy_bypass_domains: [...bypassDomains, ...toAdd] },
-        { refreshTunlessStatus: enabled },
-      )
+      await applyVergePatch({
+        app_proxy_bypass_domains: [...bypassDomains, ...toAdd],
+      })
       setBypassInput('')
       showNotice.success(
         t('home.components.appProxyHome.bypassAddedNotice', {
@@ -478,10 +459,7 @@ export const AppProxyHomeView = ({
   const handleRemoveBypass = useLockFn(async (target: string) => {
     const nextDomains = bypassDomains.filter((item) => item !== target)
     try {
-      await applyVergePatch(
-        { app_proxy_bypass_domains: nextDomains },
-        { refreshTunlessStatus: enabled },
-      )
+      await applyVergePatch({ app_proxy_bypass_domains: nextDomains })
       showNotice.success(
         t('home.components.appProxyHome.bypassRemovedNotice', {
           name: target,
@@ -502,10 +480,9 @@ export const AppProxyHomeView = ({
       return
     }
     try {
-      await applyVergePatch(
-        { app_proxy_bypass_domains: [...bypassDomains, normalized] },
-        { refreshTunlessStatus: enabled },
-      )
+      await applyVergePatch({
+        app_proxy_bypass_domains: [...bypassDomains, normalized],
+      })
       showNotice.success(
         t('home.components.appProxyHome.bypassAddedNotice', {
           name: normalized,

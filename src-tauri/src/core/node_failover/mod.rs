@@ -88,7 +88,6 @@ impl WatchdogConfig {
 
 #[derive(Default)]
 struct FailoverState {
-    monitoring: bool,
     scanning: bool,
     target_group: Option<String>,
     current_node: Option<String>,
@@ -270,7 +269,6 @@ pub fn sync_from_verge(verge: &IVerge) {
     let changed = *WATCHDOG_TX.borrow() != desired;
     if desired.is_none() {
         let mut state = STATE.lock();
-        state.monitoring = false;
         state.scanning = false;
         state.full_outage_until_ms = None;
         state.full_outage_scope = None;
@@ -304,6 +302,24 @@ pub fn notify_core_restarted() {
     AsyncHandler::spawn(|| async {
         let verge = Config::verge().await.data_arc();
         sync_from_verge(&verge);
+    });
+}
+
+/// Called after an interactive exit is aborted while the core remained running, so the
+/// watchdog session (which exited on `wait_for_exit()`) is forcefully restarted.
+pub fn resume_after_exit_abort() {
+    if handle::Handle::global().is_exiting() {
+        return;
+    }
+    AsyncHandler::spawn(|| async {
+        let verge = Config::verge().await.data_arc();
+        let desired = build_watchdog_config(&verge);
+        bump_config_epoch();
+        if WATCHDOG_TX.borrow().is_some() {
+            let _ = WATCHDOG_TX.send(None);
+        }
+        let _ = WATCHDOG_TX.send(desired);
+        handle::Handle::notify_failover_status();
     });
 }
 
@@ -519,6 +535,7 @@ pub async fn switch_failover_country(country_code: String, from_tray: bool) -> R
         state.full_outage_until_ms = None;
         state.full_outage_scope = None;
     }
+    handle::Handle::notify_failover_status();
 
     let cycle_epoch = current_epoch();
     let verge = Config::verge().await.data_arc();
@@ -582,6 +599,26 @@ async fn connect_passive_ws_logs(
     }
 }
 
+async fn cancellable_probe_single_round(
+    node: &str,
+    test_url: &str,
+    timeout_ms: u32,
+    mut epoch_rx: watch::Receiver<u64>,
+    cycle_epoch: u64,
+) -> Option<u32> {
+    if is_epoch_stale(cycle_epoch) {
+        return None;
+    }
+    tokio::select! {
+        biased;
+        () = handle::Handle::global().wait_for_exit() => None,
+        _ = epoch_rx.changed() => None,
+        delay = probe_single_round(node, test_url, timeout_ms) => {
+            (!is_epoch_stale(cycle_epoch)).then_some(delay)
+        }
+    }
+}
+
 async fn cancellable_probe_nodes(
     nodes: &[String],
     test_url: &str,
@@ -630,11 +667,9 @@ async fn run_watchdog_session(cfg: WatchdogConfig, mut desired: watch::Receiver<
     {
         let mut state = STATE.lock();
         ensure_logs_loaded_locked(&mut state);
-        state.monitoring = true;
     }
     let _monitoring_guard = DropGuard::new((), |()| {
         let mut state = STATE.lock();
-        state.monitoring = false;
         state.scanning = false;
     });
 
@@ -806,6 +841,7 @@ async fn evaluate_active_node(
     valid_pool: &[String],
     current_node: &str,
     current_in_pool: bool,
+    cycle_epoch: u64,
 ) -> Result<Option<(u32, FailoverReason)>> {
     match trigger {
         CycleTrigger::ManualScan => Ok(Some((0, FailoverReason::Manual))),
@@ -814,10 +850,23 @@ async fn evaluate_active_node(
             if current_node.is_empty() {
                 return Ok(Some((0, FailoverReason::PassiveFail)));
             }
-            let confirmed = probe_single_round(current_node, &cfg.test_url, cfg.timeout_ms).await;
+            let Some(confirmed) = cancellable_probe_single_round(
+                current_node,
+                &cfg.test_url,
+                cfg.timeout_ms,
+                EPOCH_TX.subscribe(),
+                cycle_epoch,
+            )
+            .await
+            else {
+                return Ok(None);
+            };
             let ts = now_millis();
             {
                 let mut state = STATE.lock();
+                if is_epoch_stale(cycle_epoch) {
+                    return Ok(None);
+                }
                 state.current_delay = Some(confirmed);
                 state.last_check_at = Some(ts);
                 if current_in_pool {
@@ -847,15 +896,31 @@ async fn evaluate_active_node(
                 return Ok(Some((0, FailoverReason::Timeout)));
             }
 
-            let first = probe_single_round(current_node, &cfg.test_url, cfg.timeout_ms).await;
+            let Some(first) = cancellable_probe_single_round(
+                current_node,
+                &cfg.test_url,
+                cfg.timeout_ms,
+                EPOCH_TX.subscribe(),
+                cycle_epoch,
+            )
+            .await
+            else {
+                return Ok(None);
+            };
             let ts = now_millis();
             {
                 let mut state = STATE.lock();
+                if is_epoch_stale(cycle_epoch) {
+                    return Ok(None);
+                }
                 state.current_delay = Some(first);
                 state.last_check_at = Some(ts);
             }
             if first > 0 && first <= cfg.threshold_ms {
                 let mut state = STATE.lock();
+                if is_epoch_stale(cycle_epoch) {
+                    return Ok(None);
+                }
                 if current_in_pool {
                     state.record_probe_results(
                         scope_key,
@@ -874,17 +939,33 @@ async fn evaluate_active_node(
 
             // Sample proxied-only traffic around the 1.5s confirmation pause to detect active >250KB/s streams.
             let traffic_before = sample_proxied_traffic().await;
-            if !cancellable_sleep(CONFIRM_RETRY_DELAY, EPOCH_TX.subscribe(), current_epoch()).await {
+            if !cancellable_sleep(CONFIRM_RETRY_DELAY, EPOCH_TX.subscribe(), cycle_epoch).await {
                 return Ok(None);
             }
 
-            let second = probe_single_round(current_node, &cfg.test_url, cfg.timeout_ms).await;
+            let Some(second) = cancellable_probe_single_round(
+                current_node,
+                &cfg.test_url,
+                cfg.timeout_ms,
+                EPOCH_TX.subscribe(),
+                cycle_epoch,
+            )
+            .await
+            else {
+                return Ok(None);
+            };
             let traffic_after = sample_proxied_traffic().await;
+            if is_epoch_stale(cycle_epoch) {
+                return Ok(None);
+            }
 
             let confirmed = if first == 0 {
                 if second > 0 && second <= cfg.threshold_ms {
                     let confirm_ts = now_millis();
                     let mut state = STATE.lock();
+                    if is_epoch_stale(cycle_epoch) {
+                        return Ok(None);
+                    }
                     state.current_delay = Some(second);
                     state.last_check_at = Some(confirm_ts);
                     drop(state);
@@ -897,6 +978,9 @@ async fn evaluate_active_node(
                 if agg > 0 && agg <= cfg.threshold_ms {
                     let confirm_ts = now_millis();
                     let mut state = STATE.lock();
+                    if is_epoch_stale(cycle_epoch) {
+                        return Ok(None);
+                    }
                     state.current_delay = Some(agg);
                     state.last_check_at = Some(confirm_ts);
                     drop(state);
@@ -909,6 +993,9 @@ async fn evaluate_active_node(
             let confirm_ts = now_millis();
             {
                 let mut state = STATE.lock();
+                if is_epoch_stale(cycle_epoch) {
+                    return Ok(None);
+                }
                 state.current_delay = Some(confirmed);
                 state.last_check_at = Some(confirm_ts);
                 // Evict confirmed-dead or degraded primary node from hot_standby & track quarantine immediately.
@@ -1098,7 +1185,18 @@ async fn try_country_fallback(
                 return Ok(false);
             }
 
-            if is_epoch_stale(cycle_epoch) {
+            // Re-verify epoch AND committed Verge config immediately before persisting fallback
+            // so a concurrent user disable/mode-change cannot be overwritten.
+            let committed_verge = Config::verge().await.data_arc();
+            let committed_still_matches = !is_epoch_stale(cycle_epoch)
+                && committed_verge.app_proxy_failover_enabled.unwrap_or(false)
+                && FailoverMode::parse(committed_verge.app_proxy_failover_mode.as_deref()) == FailoverMode::Country
+                && committed_verge
+                    .app_proxy_failover_country
+                    .as_deref()
+                    .and_then(normalize_country_code)
+                    == cfg.country;
+            if !committed_still_matches {
                 return Ok(true);
             }
 
@@ -1110,7 +1208,7 @@ async fn try_country_fallback(
                 true,
             );
 
-            // Persist sticky country promotion BEFORE updating rollbackable degradation state.
+            // Persist sticky country promotion BEFORE recording degradation & cooldown state.
             let persist_patch = IVerge {
                 app_proxy_failover_country: Some(fb_code.clone().into()),
                 app_proxy_failover_fallback_countries: Some(rotated.into_iter().map(Into::into).collect()),
@@ -1126,6 +1224,18 @@ async fn try_country_fallback(
                 return Ok(false);
             }
 
+            // Record degradation & 30-min cooldown right after Verge persistence committed, so even if
+            // the subsequent Mihomo switch fails, in-memory state matches the committed config.
+            let fallback_ts = now_millis();
+            {
+                let mut state = STATE.lock();
+                state.degraded_from_country = (!old_primary.is_empty()).then(|| old_primary.to_owned());
+                state.last_country_fallback_at = Some(fallback_ts);
+                state.full_outage_until_ms = None;
+                state.full_outage_scope = None;
+            }
+            handle::Handle::notify_failover_status();
+
             commit_failover_switch(FailoverSwitchRequest {
                 target_group,
                 from_node: current_node,
@@ -1140,14 +1250,6 @@ async fn try_country_fallback(
             })
             .await?;
 
-            let fallback_ts = now_millis();
-            {
-                let mut state = STATE.lock();
-                state.degraded_from_country = (!old_primary.is_empty()).then(|| old_primary.to_owned());
-                state.last_country_fallback_at = Some(fallback_ts);
-                state.full_outage_until_ms = None;
-                state.full_outage_scope = None;
-            }
             return Ok(true);
         }
     }
@@ -1269,8 +1371,16 @@ async fn run_check_cycle(cfg: &WatchdogConfig, trigger: CycleTrigger, cycle_epoc
     }
 
     // Phase 1: Confirm active node state.
-    let Some((confirmed_current_delay, reason)) =
-        evaluate_active_node(cfg, trigger, &scope_key, &valid_pool, &current_node, current_in_pool).await?
+    let Some((confirmed_current_delay, reason)) = evaluate_active_node(
+        cfg,
+        trigger,
+        &scope_key,
+        &valid_pool,
+        &current_node,
+        current_in_pool,
+        cycle_epoch,
+    )
+    .await?
     else {
         return Ok(());
     };
@@ -1434,10 +1544,11 @@ async fn run_check_cycle(cfg: &WatchdogConfig, trigger: CycleTrigger, cycle_epoc
         } else {
             0
         }
+    } else if current_in_pool {
+        // Preserve a fresh Phase 2B re-probe result (e.g. after full-quarantine reset) instead of
+        // overwriting it with Phase 1's stale timeout.
+        *scan_map.entry(current_node.clone()).or_insert(confirmed_current_delay)
     } else {
-        if current_in_pool {
-            scan_map.insert(current_node.clone(), confirmed_current_delay);
-        }
         confirmed_current_delay
     };
 

@@ -223,16 +223,6 @@ fn default_direct_nameservers() -> Vec<Value> {
     vec![Value::from("223.5.5.5"), Value::from("119.29.29.29")]
 }
 
-fn has_non_empty_dns_servers(value: Option<&Value>) -> bool {
-    match value {
-        Some(Value::Sequence(seq)) => seq
-            .iter()
-            .any(|item| item.as_str().is_some_and(|s| !s.trim().is_empty())),
-        Some(Value::String(s)) => !s.trim().is_empty(),
-        _ => false,
-    }
-}
-
 /// Configure Mihomo for TUN-less per-app proxy mode (backed by Tunless):
 /// - Disable TUN and switch DNS to `redir-host` so no fake-IPs are ever minted.
 /// - Sanitize both profile-provided and derived `proxy-server-nameserver` / `proxy-server-nameserver-policy`
@@ -304,13 +294,15 @@ pub(super) fn apply_app_proxy_config(
     dns.remove("direct-nameserver");
     dns.remove("direct-nameserver-follow-policy");
 
-    let has_default_nameserver = has_non_empty_dns_servers(dns.get("default-nameserver"));
-    if !has_default_nameserver {
-        dns.insert(
-            Value::from("default-nameserver"),
-            Value::Sequence(default_direct_nameservers()),
-        );
-    }
+    let sanitized_default_ns = filter_direct_dns_servers(dns.get("default-nameserver"));
+    dns.insert(
+        Value::from("default-nameserver"),
+        Value::Sequence(if sanitized_default_ns.is_empty() {
+            default_direct_nameservers()
+        } else {
+            sanitized_default_ns
+        }),
+    );
 
     // Always sanitize profile-provided `proxy-server-nameserver` before falling back to `direct_ns`.
     let sanitized_proxy_ns = filter_direct_dns_servers(existing_proxy_nameserver.as_ref());
@@ -1018,6 +1010,9 @@ proxy-groups:
         let config_str = r#"
 dns:
   enable: true
+  default-nameserver:
+    - 8.8.8.8
+    - 1.1.1.1
   nameserver:
     - https://doh.pub/dns-query
   proxy-server-nameserver:
@@ -1040,6 +1035,14 @@ proxy-groups:
         let out = apply_app_proxy_config(config, Some("ProxyGroup"), true, &[], false);
 
         let dns = out.get("dns").and_then(Value::as_mapping).expect("dns mapping");
+        let default_ns: Vec<&str> = dns
+            .get("default-nameserver")
+            .and_then(Value::as_sequence)
+            .expect("sanitized default-nameserver fallback")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(default_ns, vec!["223.5.5.5", "119.29.29.29"]);
         let proxy_ns: Vec<&str> = dns
             .get("proxy-server-nameserver")
             .and_then(Value::as_sequence)

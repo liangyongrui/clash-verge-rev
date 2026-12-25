@@ -31,7 +31,7 @@ export function useAppProxyStatus(options?: { enabled?: boolean }) {
 
   const resync = useCallback(async (): Promise<AppProxyStatus | null> => {
     const res = await mutate(() => syncAppProxy(), {
-      id: 'patch-verge-config',
+      id: 'app-proxy-sync',
       errorNotice: false,
     })
     if (res.ok) {

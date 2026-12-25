@@ -24,17 +24,20 @@ pub async fn patch_clash(patch: &Mapping) -> Result<()> {
 
 /// Enforce macOS mutual exclusion between TUN fallback and TUN-less App Proxy at the single write entry.
 #[cfg(target_os = "macos")]
-fn normalize_macos_mode_patch(patch: &IVerge) -> std::borrow::Cow<'_, IVerge> {
+fn normalize_macos_mode_patch(patch: &IVerge) -> Result<std::borrow::Cow<'_, IVerge>> {
+    if patch.enable_tun_mode == Some(true) && patch.enable_app_proxy_mode == Some(true) {
+        anyhow::bail!("enable_tun_mode and enable_app_proxy_mode are mutually exclusive on macOS");
+    }
     if patch.enable_tun_mode == Some(true) && patch.enable_app_proxy_mode.is_none() {
         let mut owned = patch.clone();
         owned.enable_app_proxy_mode = Some(false);
-        std::borrow::Cow::Owned(owned)
+        Ok(std::borrow::Cow::Owned(owned))
     } else if patch.enable_app_proxy_mode == Some(true) && patch.enable_tun_mode.is_none() {
         let mut owned = patch.clone();
         owned.enable_tun_mode = Some(false);
-        std::borrow::Cow::Owned(owned)
+        Ok(std::borrow::Cow::Owned(owned))
     } else {
-        std::borrow::Cow::Borrowed(patch)
+        Ok(std::borrow::Cow::Borrowed(patch))
     }
 }
 
@@ -43,7 +46,7 @@ fn normalize_macos_mode_patch(patch: &IVerge) -> std::borrow::Cow<'_, IVerge> {
 /// TUN patches do not always produce a Run State transition, so reconciliation is explicit.
 pub async fn patch_verge(patch: &IVerge, not_save_file: bool) -> Result<()> {
     #[cfg(target_os = "macos")]
-    let patch = normalize_macos_mode_patch(patch);
+    let patch = normalize_macos_mode_patch(patch)?;
     #[cfg(target_os = "macos")]
     let patch: &IVerge = patch.as_ref();
 
@@ -99,7 +102,7 @@ mod tests {
             enable_tun_mode: Some(true),
             ..Default::default()
         };
-        let norm_tun = normalize_macos_mode_patch(&tun_only);
+        let norm_tun = normalize_macos_mode_patch(&tun_only).expect("tun-only patch valid");
         assert_eq!(norm_tun.enable_tun_mode, Some(true));
         assert_eq!(norm_tun.enable_app_proxy_mode, Some(false));
 
@@ -107,15 +110,22 @@ mod tests {
             enable_app_proxy_mode: Some(true),
             ..Default::default()
         };
-        let norm_ap = normalize_macos_mode_patch(&app_proxy_only);
+        let norm_ap = normalize_macos_mode_patch(&app_proxy_only).expect("app-proxy-only patch valid");
         assert_eq!(norm_ap.enable_app_proxy_mode, Some(true));
         assert_eq!(norm_ap.enable_tun_mode, Some(false));
+
+        let conflicting = IVerge {
+            enable_tun_mode: Some(true),
+            enable_app_proxy_mode: Some(true),
+            ..Default::default()
+        };
+        assert!(normalize_macos_mode_patch(&conflicting).is_err());
 
         let unrelated = IVerge {
             enable_silent_start: Some(true),
             ..Default::default()
         };
-        let norm_other = normalize_macos_mode_patch(&unrelated);
+        let norm_other = normalize_macos_mode_patch(&unrelated).expect("unrelated patch valid");
         assert_eq!(norm_other.enable_tun_mode, None);
         assert_eq!(norm_other.enable_app_proxy_mode, None);
     }

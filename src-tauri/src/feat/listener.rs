@@ -132,7 +132,7 @@ pub async fn save_proxy_ports(settings: ProxyPortSettings) -> Result<SaveProxyPo
     drop(_core_start);
     drop(_config_update);
     drop(_config_write);
-    crate::core::app_proxy::resync_if_enabled().await;
+    crate::core::app_proxy::request_resync_if_enabled();
     logging!(info, Type::Config, "Proxy port configuration applied and persisted");
     Ok(SaveProxyPortsOutcome::Saved)
 }

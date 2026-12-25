@@ -126,6 +126,9 @@ export const AppProxyOutboundPicker = ({
   const [scanningPool, setScanningPool] = useState(false)
   const [switchingCountry, setSwitchingCountry] = useState<string | null>(null)
   const [logDialogOpen, setLogDialogOpen] = useState(false)
+  const [backoffExpiredUntil, setBackoffExpiredUntil] = useState<number | null>(
+    null,
+  )
   const nodeTriggerRef = useRef<HTMLDivElement | null>(null)
 
   const {
@@ -293,6 +296,17 @@ export const AppProxyOutboundPicker = ({
       syncBackendDelaysToCache(failoverStatus, false)
     }
   }, [failoverStatus, syncBackendDelaysToCache])
+
+  const fullOutageUntil = failoverStatus?.fullOutageUntil ?? null
+  useEffect(() => {
+    if (!fullOutageUntil) return
+    const delayMs = Math.max(0, fullOutageUntil - Date.now()) + 150
+    const timer = window.setTimeout(() => {
+      setBackoffExpiredUntil(fullOutageUntil)
+      void refreshFailoverStatus()
+    }, delayMs)
+    return () => window.clearTimeout(timer)
+  }, [fullOutageUntil, refreshFailoverStatus])
 
   const handleOpenNodePicker = useCallback(
     (event: MouseEvent<HTMLElement>) => {
@@ -708,7 +722,9 @@ export const AppProxyOutboundPicker = ({
   const failoverLogs = failoverStatus?.logs ?? []
   const isScanningNow =
     scanningPool || Boolean(switchingCountry) || Boolean(failoverStatus?.scanning)
-  const isFullOutageBackoff = Boolean(failoverStatus?.fullOutageUntil)
+  const isFullOutageBackoff = Boolean(
+    fullOutageUntil && backoffExpiredUntil !== fullOutageUntil,
+  )
 
   return (
     <Box>

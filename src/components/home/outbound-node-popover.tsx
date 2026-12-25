@@ -26,7 +26,7 @@ import {
   lighten,
   useTheme,
 } from '@mui/material'
-import { useMemo, useRef } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import delayManager from '@/services/delay'
@@ -112,6 +112,9 @@ export const OutboundNodePopover = ({
     ? lighten(theme.palette.primary.main, 0.35)
     : theme.palette.primary.main
   const nodeSearchInputRef = useRef<HTMLInputElement | null>(null)
+  const [selectedRegionCode, setSelectedRegionCode] = useState<string | null>(
+    null,
+  )
   const isOpen = Boolean(anchorEl)
 
   // Bilingual quick region filters derived from detected country groups (top 4).
@@ -120,16 +123,14 @@ export const OutboundNodePopover = ({
     [countryGroups],
   )
 
-  const activeRegionCode = useMemo(() => {
-    const trimmed = nodeKeyword.trim().toLowerCase()
-    if (!trimmed) return null
-    const matched = quickRegionGroups.find(
-      (group) =>
-        group.label.toLowerCase() === trimmed ||
-        group.code.toLowerCase() === trimmed,
-    )
-    return matched?.code ?? null
-  }, [nodeKeyword, quickRegionGroups])
+  const activeRegionCode = useMemo(
+    () =>
+      selectedRegionCode &&
+      quickRegionGroups.some((group) => group.code === selectedRegionCode)
+        ? selectedRegionCode
+        : null,
+    [selectedRegionCode, quickRegionGroups],
+  )
 
   const filteredGroupNodes = useMemo(() => {
     const base = activeRegionCode
@@ -141,7 +142,7 @@ export const OutboundNodePopover = ({
       : groupNodes
     return filterAndSortOutboundNodes(
       base,
-      activeRegionCode ? '' : nodeKeyword,
+      nodeKeyword,
       sortNodesByDelay,
       latencyTimeout,
       {
@@ -413,7 +414,7 @@ export const OutboundNodePopover = ({
                 color={isRegionActive ? 'primary' : 'default'}
                 variant={isRegionActive ? 'filled' : 'outlined'}
                 onClick={() =>
-                  onNodeKeywordChange(isRegionActive ? '' : region.label)
+                  setSelectedRegionCode(isRegionActive ? null : region.code)
                 }
                 sx={{ height: 22, fontSize: 11 }}
               />
@@ -433,7 +434,7 @@ export const OutboundNodePopover = ({
           }}
         >
           <Typography variant="caption" color="text.secondary">
-            {nodeKeyword.trim() || onlyAvailable || poolOnly
+            {nodeKeyword.trim() || onlyAvailable || poolOnly || activeRegionCode
               ? t('home.components.appProxyHome.nodeFilterMatchedCount', {
                   matched: filteredGroupNodes.length,
                   total: groupNodes.length,
@@ -606,11 +607,12 @@ export const OutboundNodePopover = ({
           <Typography variant="body2" color="text.secondary">
             {t('home.components.appProxyHome.nodeFilterEmpty')}
           </Typography>
-          {(nodeKeyword.trim() || onlyAvailable || poolOnly) && (
+          {(nodeKeyword.trim() || onlyAvailable || poolOnly || activeRegionCode) && (
             <Button
               size="small"
               variant="text"
               onClick={() => {
+                setSelectedRegionCode(null)
                 onResetFilters()
                 nodeSearchInputRef.current?.focus()
               }}

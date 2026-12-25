@@ -170,7 +170,9 @@ export const FailoverControlStrip = ({
   const failoverSubLabel = isScanningNow
     ? t('home.components.appProxyHome.failoverStatusScanning')
     : failoverEnabled && isFullOutageBackoff
-      ? t('home.components.appProxyHome.failoverStatusOutageBackoff')
+      ? isCountryMode
+        ? t('home.components.appProxyHome.failoverStatusOutageBackoff')
+        : t('home.components.appProxyHome.failoverStatusPoolOutageBackoff')
       : isCountryMode
         ? failoverEnabled
           ? !normalizedCountry

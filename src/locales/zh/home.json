@@ -123,6 +123,7 @@
       "failoverStatusStandby": "待命 · {{valid}} 个备用",
       "failoverStatusScanning": "正在扫描备用池…",
       "failoverStatusOutageBackoff": "该国暂不可用 · 退避中",
+      "failoverStatusPoolOutageBackoff": "备用池暂不可用 · 退避中",
       "failoverStatusNeedNodes": "当前组无匹配备用",
       "failoverStatusOff": "已选 {{count}} 个备用",
       "failoverStatusEmpty": "未选备用节点",

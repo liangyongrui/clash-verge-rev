@@ -194,6 +194,7 @@ export interface TranslationResources {
           failoverStatusNeedNodes: string
           failoverStatusOff: string
           failoverStatusOutageBackoff: string
+          failoverStatusPoolOutageBackoff: string
           failoverStatusScanning: string
           failoverStatusStandby: string
           failoverThresholdLabel: string

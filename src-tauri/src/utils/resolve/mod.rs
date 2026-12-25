@@ -97,7 +97,9 @@ async fn resolve_setup() {
         crate::core::domain_traffic::start_collector();
         crate::core::app_proxy::sync_on_startup().await;
         crate::core::node_failover::init_on_startup().await;
-        refresh_tray_menu().await;
+        // Use full menu refresh (preserving proxy groups & macOS Country Exit submenu).
+        Tray::global().update_menu_and_icon().await;
+        logging_error!(Type::Setup, Tray::global().update_tooltip().await);
     });
 
     Handle::refresh_clash();

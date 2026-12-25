@@ -212,6 +212,7 @@ export const translationKeys = [
   'home.components.appProxyHome.failoverStatusStandby',
   'home.components.appProxyHome.failoverStatusScanning',
   'home.components.appProxyHome.failoverStatusOutageBackoff',
+  'home.components.appProxyHome.failoverStatusPoolOutageBackoff',
   'home.components.appProxyHome.failoverStatusNeedNodes',
   'home.components.appProxyHome.failoverStatusOff',
   'home.components.appProxyHome.failoverStatusEmpty',

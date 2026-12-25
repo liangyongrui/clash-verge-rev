@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Effect {
     RestartCore,
-    ClashConfig,
     AppProxy,
+    ClashConfig,
     Autostart,
     Language,
     SystemProxy,

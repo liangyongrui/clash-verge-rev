@@ -160,26 +160,26 @@ pub(crate) async fn run_exit_cleanup_flow(stop_failed_notice: NoticeStatus) -> C
         handle::Handle::global().clear_is_exiting();
         // A failed stop may still have marked the core stopped, and exit cleanup skipped the DNS restore.
         // A core that kept running keeps its DNS, whatever an unapplied config draft says.
-        #[cfg(target_os = "macos")]
-        {
-            let core_stopped = {
-                let manager = CoreManager::global();
-                let _lifecycle = manager.lifecycle_lock.lock().await;
-                let stopped = matches!(
-                    *manager.get_running_mode(),
-                    crate::core::manager::RunningMode::NotRunning
-                );
-                if stopped {
-                    crate::utils::resolve::dns::sync_public_dns().await;
-                }
-                stopped
-            };
-            if !core_stopped {
-                // Interactive quit/restart was aborted while the core stayed up; restore Tunless
-                // via the background coalesced job so we never block the AppKit main thread or
-                // deadlock against a CONFIG_WRITE_LOCK holder awaiting `Tray::update_menu()`.
-                crate::core::app_proxy::request_resync_if_enabled();
+        let core_stopped = {
+            let manager = CoreManager::global();
+            let _lifecycle = manager.lifecycle_lock.lock().await;
+            let stopped = matches!(
+                *manager.get_running_mode(),
+                crate::core::manager::RunningMode::NotRunning
+            );
+            #[cfg(target_os = "macos")]
+            if stopped {
+                crate::utils::resolve::dns::sync_public_dns().await;
             }
+            stopped
+        };
+        if !core_stopped {
+            // Interactive quit/restart was aborted while the core stayed up: restart all background
+            // watchers whose watch_task loops exited when `set_is_exiting()` fired.
+            crate::core::domain_traffic::start_collector();
+            #[cfg(target_os = "macos")]
+            crate::core::app_proxy::resume_after_exit_abort();
+            crate::core::node_failover::resume_after_exit_abort();
         }
         handle::Handle::notice(
             stop_failed_notice,
@@ -284,6 +284,7 @@ where
 }
 
 async fn clean_session_ending_best_effort() -> CleanupResult {
+    crate::core::domain_traffic::flush_persisted_now();
     #[cfg(target_os = "macos")]
     crate::core::app_proxy::stop_best_effort_bounded(
         SESSION_ENDING_TUNLESS_LOCK_BUDGET,
